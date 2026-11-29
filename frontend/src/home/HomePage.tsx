@@ -73,6 +73,7 @@ export default function HomePage() {
 function SpentHero({ summary, money, now }: { summary?: Summary; money: Money; now: Date }) {
   const budget = summary?.by_category.reduce((s, c) => s + (c.budget ? Number(c.budget) : 0), 0) ?? 0
   const left = budget - Number(summary?.total ?? 0)
+  const income = Number(summary?.income ?? 0)
   return (
     <Link
       to="/expenses" aria-label="Spent this month, see details"
@@ -84,7 +85,9 @@ function SpentHero({ summary, money, now }: { summary?: Summary; money: Money; n
       <strong className="hero-figure text-[clamp(2.1rem,9vw,2.8rem)] leading-[1.05] font-bold tracking-tight tabular-nums">
         {summary ? money(summary.total) : <span className="skel animate-pulse bg-white/25 bg-none" style={{ width: '7ch', height: '1.05em', margin: 0 }} />}
       </strong>
-      {budget > 0 && (
+      {income > 0 ? (
+        <span className="text-sm text-white/85 tabular-nums">{money(income - Number(summary!.total))} left of {money(income)} income</span>
+      ) : budget > 0 && (
         <span className="text-sm text-white/85 tabular-nums">{left >= 0 ? `${money(left)} left of ${money(budget)} budget` : `${money(-left)} over the ${money(budget)} budget`}</span>
       )}
       <ChevronRight className="absolute top-1/2 right-4 size-5 -translate-y-1/2 text-white/70 transition-transform group-hover:translate-x-0.5" aria-hidden />

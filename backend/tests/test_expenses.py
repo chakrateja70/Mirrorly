@@ -73,7 +73,7 @@ def test_expense_tracker_flow():
     assert anon.get("/api/auth/me").status_code == 401
 
     # default categories seeded
-    assert len(a.get("/api/categories").json()) == 8
+    assert len(a.get("/api/categories").json()) == 10
     food, bills = cat_id(a, "Food"), cat_id(a, "Bills")
 
     # budgets: one with spend, one budget-only (must still appear in summary with spent 0)
@@ -119,10 +119,91 @@ def test_expense_tracker_flow():
     assert b.delete(f"/api/expenses/{eid}").status_code == 404
     assert b.patch(f"/api/categories/{food}", json={"name": "hacked"}).status_code == 404
     assert b.post("/api/expenses", json={"amount": "1", "spent_on": "2026-11-01", "category_id": food}).status_code == 404
-    assert len(b.get("/api/categories").json()) == 8  # B got its own "Food" etc: names unique per user only
+    assert len(b.get("/api/categories").json()) == 10  # B got its own "Food" etc: names unique per user only
 
     assert a.delete(f"/api/expenses/{eid}").status_code == 204
     assert a.delete(f"/api/expenses/{eid}").status_code == 404
+
+
+def test_incomes():
+    a, b = client_for("inc-a@example.com"), client_for("inc-b@example.com")
+    food, groom, transport = cat_id(a, "Food"), cat_id(a, "Grooming"), cat_id(a, "Transport")
+
+    # the split: fixed pots in any case, duplicates merged, the rest goes to Spending
+    r = a.post("/api/incomes", json={"amount": "50000", "received_on": "2026-10-01", "source": " Salary ",
+                                     "split": [{"name": " savings", "amount": "20000"}, {"name": "Savings", "amount": "10000"}, {"name": "Food", "amount": "6000"},
+                                               {"name": "grooming", "amount": "1000"}, {"name": "stocks", "amount": "5000"}]})
+    assert r.status_code == 201, r.text
+    assert (r.json()["source"], r.json()["split"]) == ("Salary", [
+        {"name": "Spending", "amount": "8000"}, {"name": "Savings", "amount": "30000"}, {"name": "Food", "amount": "6000"}, {"name": "Grooming", "amount": "1000"},
+        {"name": "Stocks", "amount": "5000"}])
+    assert a.post("/api/incomes", json={"amount": "50000", "received_on": "2026-10-01", "split": [{"name": "Rent", "amount": "1"}]}).status_code == 422
+    assert a.post("/api/incomes", json={"amount": "100", "received_on": "2026-10-01", "split": [{"name": "Savings", "amount": "101"}]}).status_code == 422
+    assert a.post("/api/incomes", json={"amount": "0", "received_on": "2026-10-01"}).status_code == 422
+    a.post("/api/expenses", json={"amount": "2500", "spent_on": "2026-10-06", "category_id": food})
+    a.post("/api/expenses", json={"amount": "400", "spent_on": "2026-10-07", "category_id": groom})
+    a.post("/api/expenses", json={"amount": "8600", "spent_on": "2026-10-05", "category_id": transport})
+    a.post("/api/expenses", json={"amount": "700", "spent_on": "2026-09-30", "category_id": food})  # before any income: not carried
+
+    m = a.get("/api/money", params={"month": "2026-10"}).json()
+    assert (m["income"], m["spent"], m["carried"]) == ("50000.00", "11500.00", "0")
+    assert [(p["name"], p["planned"], p["spent"]) for p in m["pots"]] == [
+        ("Spending", "8000", "8600.00"), ("Savings", "30000", "0"), ("Food", "6000", "2500.00"), ("Grooming", "1000", "400.00"), ("Stocks", "5000", "0")]
+
+    # next month: no split given = all Spending; October's leftover carries over
+    assert a.post("/api/incomes", json={"amount": "5000.50", "received_on": "2026-11-20", "source": "Bonus"}).json()["split"] == [
+        {"name": "Spending", "amount": "5000.50"}]
+    a.post("/api/expenses", json={"amount": "1200", "spent_on": "2026-11-05", "category_id": food})
+    m = a.get("/api/money", params={"month": "2026-11"}).json()
+    assert (m["income"], m["spent"], m["carried"]) == ("5000.50", "1200.00", "38500.00")  # 50000 - 11500: pots are still yours
+    nov = a.get("/api/incomes", params={"month": "2026-11"}).json()
+    assert [i["source"] for i in nov] == ["Bonus"]
+    assert a.get("/api/expenses/summary", params={"month": "2026-11"}).json()["income"] == "5000.50"
+
+    # isolation
+    assert b.get("/api/money", params={"month": "2026-10"}).json()["income"] == "0"
+    assert b.delete(f"/api/incomes/{nov[0]['id']}").status_code == 404
+    assert a.delete(f"/api/incomes/{nov[0]['id']}").status_code == 204
+    assert a.get("/api/money", params={"month": "2026-11"}).json()["income"] == "0"
+
+
+def test_chat_logs_everything_in_one_message(monkeypatch):
+    """'spent, ate, slept, lent' in one message: every part is stored, whatever intent the model led with."""
+    a = client_for("multi@example.com", unlock=False)
+    monkeypatch.setattr(settings, "groq_api_key", "test-key")
+    groq_by_schema(monkeypatch, meal_read={"items": [{"name": "Idli", "base": "idli", "qty": "2", "kcal": 120, "protein_g": 4, "tags": []}]},
+                   mirrorly_assistant={
+        "intent": "log", "reply": "Logged it all.", "query": BLANK_QUERY, "health_ask": {"topic": "advice", "start": "", "end": "", "label": ""},
+        "expenses": [{"amount": 250, "category": "Grooming", "spent_on": "2026-10-05", "payment_method": "upi", "note": "Haircut"}],
+        "ious": [{"person": "Rahul", "direction": "lent", "amount": 500, "given_on": "2026-10-05", "due_on": "", "note": ""}],
+        "repayments": [{"person": "Nobody", "direction": "lent", "amount": 0}],
+        "health": {"day": "", "meals": [{"slot": "breakfast", "eaten_at": "", "text": "2 idli"}], "bed_time": "", "wake_time": "",
+                   "sleep_minutes": 420, "screen_minutes": -1, "water_ml": -1, "exercise_minutes": -1},
+    })
+    q, reply = a.post("/api/assistant/chat", json={"message": "haircut 250, had 2 idli, slept 7h, lent Rahul 500, Nobody paid me back",
+                                                   "today": "2026-10-05"}).json()
+    assert [e["note"] for e in reply["logged"]] == ["Haircut"]
+    assert [(i["person"], i["amount"]) for i in reply["ious"]] == [("Rahul", "500.00")]
+    assert [m["text"] for m in reply["health"]["meals"]] == ["2 idli"] and reply["health"]["checkin"] == {"sleep_minutes": 420}
+    assert reply["content"] == "Logged it all. I couldn't find an open IOU with Nobody. Check the IOUs page."
+    assert a.get("/api/wellness/days", params={"start": "2026-10-05", "end": "2026-10-05"}).json()[0]["sleep_minutes"] == 420
+
+
+def test_chat_shows_pots(monkeypatch):
+    """Logging through the chat says what's left in the pot it came out of; a month without income shows no pots."""
+    a = client_for("inc-chat@example.com", unlock=False)
+    a.post("/api/incomes", json={"amount": "50000", "received_on": "2026-10-01", "split": [{"name": "Grooming", "amount": "2000"}]})
+    a.post("/api/expenses", json={"amount": "500", "spent_on": "2026-10-02", "category_id": cat_id(a, "Grooming")})
+    monkeypatch.setattr(settings, "groq_api_key", "test-key")
+    sent = model_says(monkeypatch, "log", "Logged.", [
+        {"amount": 300, "category": "grooming", "spent_on": "2026-10-05", "payment_method": "upi", "note": "Haircut"},
+        {"amount": 120, "category": "Transport", "spent_on": "2026-10-05", "payment_method": "upi", "note": "Auto"},
+        {"amount": 99, "category": "Food", "spent_on": "2026-09-05", "payment_method": "upi", "note": "Dosa"},  # no income in Sept
+    ])
+    reply = a.post("/api/assistant/chat", json={"message": "haircut 300, auto 120, dosa 99 in sept", "today": "2026-10-05"}).json()[1]
+    assert reply["pots"] == [{"name": "Grooming", "planned": "2000", "spent": "800.00"}, {"name": "Spending", "planned": "48000", "spent": "120.00"}]
+    assert a.get("/api/assistant/messages").json()[-1]["pots"] == reply["pots"]  # kept with the message
+    assert "Grooming: looking after yourself (haircut" in sent[-1]["messages"][0]["content"]
 
 
 def test_expense_pages():
@@ -207,7 +288,7 @@ def test_assistant_chat(monkeypatch):
     ]
     schema = sent[-1]["response_format"]["json_schema"]["schema"]["properties"]
     assert set(schema["expenses"]["items"]["properties"]["category"]["enum"]) == {
-        "Food", "Groceries", "Transport", "Shopping", "Bills", "Health", "Entertainment", "Other"}
+        "Food", "Groceries", "Transport", "Shopping", "Bills", "Health", "Entertainment", "Clothing", "Grooming", "Other"}
     assert "Saturday, 2026-11-21" in sent[-1]["messages"][0]["content"]
     assert len(c.get("/api/expenses", params=NOV).json()) == 2
 
@@ -473,7 +554,7 @@ def test_category_pin(monkeypatch):
     pin = settings.budget_pin
 
     # locked: listing works, every change is refused with 403 (never 401, which would log the user out)
-    assert len(c.get("/api/categories").json()) == 8
+    assert len(c.get("/api/categories").json()) == 10
     assert c.patch(f"/api/categories/{food}", json={"monthly_budget": "100"}).status_code == 403
     assert c.post("/api/categories", json={"name": "Pets"}).status_code == 403
     assert c.delete(f"/api/categories/{food}").status_code == 403

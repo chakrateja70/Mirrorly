@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import AuthPage from './auth/AuthPage'
 import CategoriesPage from './features/expenses/CategoriesPage'
 import ExpensesLayout from './features/expenses/ExpensesLayout'
+import MoneyPage from './features/expenses/MoneyPage'
 import TransactionsPage from './features/expenses/TransactionsPage'
 import HomePage from './home/HomePage'
 import IousPage from './ious/IousPage'
@@ -35,6 +36,7 @@ export default function App() {
           </Route>
           <Route path="expenses" element={<ExpensesLayout />}>
             <Route index element={<TransactionsPage />} />
+            <Route path="money" element={<MoneyPage />} />
             <Route path="analytics" element={<Suspense fallback={<ChartsSkeleton />}><AnalyticsPage /></Suspense>} />
             <Route path="categories" element={<CategoriesPage />} />
           </Route>

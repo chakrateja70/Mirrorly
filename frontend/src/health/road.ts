@@ -35,35 +35,3 @@ export function currentStop(times: string[], now: string) {
   times.forEach((x, i) => { if (since(x, times[0]) <= t) at = i })
   return at
 }
-
-export type Box = { top: number; height: number }
-export type Pt = { x: number; y: number }
-export type RoadLayout = { pins: Pt[]; road: string; travelled: string; height: number }
-
-/**
- * A switchback road through stacked cards: card i sits on alternating sides; its pin stands in the free lane
- * beside it, level with the card's title. The road runs down that lane alongside the card, swings across the gap
- * below it to the other lane, and on to the next pin. Nothing crosses a card. Units: px within the list.
- */
-export function layoutRoad(boxes: Box[], width: number, lane: number, current: number, bottom: number, pinOffset = 28): RoadLayout {
-  const xs = [lane / 2, width - lane / 2]
-  const pins = boxes.map((b, i) => ({ x: xs[i % 2], y: b.top + Math.min(pinOffset, b.height / 2) }))
-  if (!pins.length) return { pins, road: '', travelled: '', height: bottom }
-  const r = (n: number) => Math.round(n * 10) / 10
-  const segs = [`L ${r(pins[0].x)} ${r(pins[0].y)}`] // lead-in from the top edge
-  for (let i = 1; i < pins.length; i++) {
-    const a = pins[i - 1], b = pins[i]
-    const below = boxes[i - 1].top + boxes[i - 1].height, above = boxes[i].top
-    const gap = (below + above) / 2
-    const from = Math.max(a.y, below - 12), to = Math.min(b.y, above + 12)
-    segs.push(`L ${r(a.x)} ${r(from)} C ${r(a.x)} ${r(gap)} ${r(b.x)} ${r(gap)} ${r(b.x)} ${r(to)} L ${r(b.x)} ${r(b.y)}`)
-  }
-  const start = `M ${r(pins[0].x)} 0 `
-  const last = pins[pins.length - 1]
-  return {
-    pins,
-    road: start + segs.join(' ') + ` L ${r(last.x)} ${r(bottom)}`, // lead-out to the finish
-    travelled: current < 0 ? '' : start + segs.slice(0, current + 1).join(' '),
-    height: bottom,
-  }
-}

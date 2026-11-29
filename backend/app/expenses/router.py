@@ -13,8 +13,8 @@ from sqlalchemy.exc import IntegrityError
 from app.auth.security import DB, CurrentUser
 from app.config import settings
 from app.expenses import schemas as s
-from app.expenses.models import Category, Expense
-from app.expenses.service import monthly_summary
+from app.expenses.models import Category, Expense, Income
+from app.expenses.service import money_view, month_range, monthly_summary
 
 router = APIRouter(tags=["expenses"])
 
@@ -199,4 +199,34 @@ def update_expense(id: uuid.UUID, body: s.ExpensePatch, db: DB, user: CurrentUse
 @router.delete("/expenses/{id}", status_code=204)
 def delete_expense(id: uuid.UUID, db: DB, user: CurrentUser):
     db.delete(_owned(db, Expense, id, user))
+    db.commit()
+
+
+# ---- incomes: money in (salary...); no PIN, like expenses ----
+
+@router.get("/incomes", response_model=list[s.IncomeOut])
+def list_incomes(month: s.Month, db: DB, user: CurrentUser):
+    start, end = month_range(month)
+    q = select(Income).where(Income.user_id == user.id, Income.received_on >= start, Income.received_on < end)
+    return db.scalars(q.order_by(Income.received_on.desc(), Income.created_at.desc())).all()
+
+
+@router.get("/money", response_model=s.MoneyView)
+def money(month: s.Month, db: DB, user: CurrentUser):
+    return money_view(db, user.id, month)
+
+
+@router.post("/incomes", response_model=s.IncomeOut, status_code=201)
+def create_income(body: s.IncomeIn, db: DB, user: CurrentUser):
+    inc = Income(user_id=user.id, amount=body.amount, received_on=body.received_on, source=body.source,
+                 split=[{"name": p.name, "amount": str(p.amount)} for p in body.split])
+    db.add(inc)
+    db.commit()
+    db.refresh(inc)
+    return inc
+
+
+@router.delete("/incomes/{id}", status_code=204)
+def delete_income(id: uuid.UUID, db: DB, user: CurrentUser):
+    db.delete(_owned(db, Income, id, user))
     db.commit()

@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Decimal serializes to a JSON string, so money never passes through floats.
 Money = Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)]
@@ -82,8 +82,74 @@ class ExpensePage(BaseModel):
     days: list[DaySpend]  # full-day totals for the days on this page
 
 
+SPENDING = "Spending"  # the pot everyday expenses come out of
+POTS = ("Savings", "Stocks", "Clothing", "Grooming", "Food")  # what an income can be split into; the rest is Spending
+
+
+class PotIn(BaseModel):
+    name: str = Field(min_length=1, max_length=50)
+    amount: Money
+
+    @field_validator("name")
+    @classmethod
+    def _known(cls, v: str) -> str:
+        """Any case in, the canonical name out: 'savings' -> 'Savings'."""
+        name = next((p for p in (SPENDING, *POTS) if p.lower() == v.strip().lower()), None)
+        if not name:
+            raise ValueError(f"Split into {', '.join(POTS)}; the rest goes to {SPENDING}")
+        return name
+
+
+class IncomeIn(BaseModel):
+    amount: Money
+    received_on: date
+    source: str = Field(default="Salary", min_length=1, max_length=50)
+    split: list[PotIn] = Field(default=[], max_length=10)  # what isn't split off goes to Spending
+
+    @model_validator(mode="after")
+    def _split(self):
+        """Trim names, merge duplicates, and put the remainder in Spending: the split always adds up to the amount."""
+        self.source = self.source.strip() or "Salary"
+        pots: dict[str, PotIn] = {}
+        for p in self.split:
+            key = p.name.lower()
+            pots[key] = PotIn(name=p.name, amount=p.amount + (pots[key].amount if key in pots else 0))
+        rest = self.amount - sum((p.amount for p in pots.values()), Decimal("0"))
+        if rest < 0:
+            raise ValueError("The split adds up to more than the amount")
+        spending = pots.pop(SPENDING.lower(), None)
+        total = rest + (spending.amount if spending else 0)
+        self.split = ([PotIn(name=SPENDING, amount=total)] if total > 0 else []) + list(pots.values())
+        return self
+
+
+class IncomeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    amount: Decimal
+    received_on: date
+    source: str
+    split: list[dict]
+
+
+class Pot(BaseModel):
+    name: str
+    planned: Decimal  # put in this month
+    spent: Decimal  # taken out this month
+
+
+class MoneyView(BaseModel):
+    """A month of money in and out. Have = carried + income - spent."""
+    month: str
+    income: Decimal
+    spent: Decimal
+    carried: Decimal  # left over from earlier months (since the first income)
+    pots: list[Pot]  # Spending first
+
+
 class Summary(BaseModel):
     month: str
+    income: Decimal  # money in this month; income - total = what's left
     total: Decimal
     by_category: list[CategorySpend]
     by_day: list[DaySpend]

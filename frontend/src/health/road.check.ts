@@ -1,6 +1,6 @@
 // Runnable check for the road helpers:  node src/health/road.check.ts
 import assert from 'node:assert/strict'
-import { clock, currentStop, hm, layoutRoad, since, slept } from './road.ts'
+import { clock, currentStop, hm, since, slept } from './road.ts'
 
 assert.equal(clock('00:30'), '12:30 AM')
 assert.equal(clock('13:05'), '1:05 PM')
@@ -21,17 +21,5 @@ assert.equal(currentStop(times, '23:59'), 3)
 assert.equal(currentStop(times, '00:45'), 4) // past midnight, still today's route
 assert.equal(currentStop(times, '07:00'), 5) // before waking: asleep
 assert.equal(currentStop([], '10:00'), -1)
-
-// switchback layout: pins alternate lanes beside their cards; the road starts at the top, ends at the bottom,
-// and swings across only in the gaps between cards
-const boxes = [{ top: 0, height: 100 }, { top: 156, height: 80 }, { top: 292, height: 120 }]
-const road = layoutRoad(boxes, 400, 64, 1, 460)
-assert.deepEqual(road.pins, [{ x: 32, y: 28 }, { x: 368, y: 184 }, { x: 32, y: 320 }])
-assert.ok(road.road.startsWith('M 32 0 L 32 28 L 32 88 C 32 128 368 128 368 168 L 368 184'), road.road)
-assert.ok(road.road.endsWith('L 32 460'), road.road)
-assert.equal(road.travelled, 'M 32 0 L 32 28 L 32 88 C 32 128 368 128 368 168 L 368 184') // up to the current pin
-assert.equal(layoutRoad(boxes, 400, 64, -1, 460).travelled, '')
-assert.deepEqual(layoutRoad([{ top: 0, height: 30 }], 400, 64, 0, 80).pins, [{ x: 32, y: 15 }]) // short card: pin centered
-assert.equal(layoutRoad([], 400, 64, 0, 80).road, '')
 
 console.log('road.check: ok')

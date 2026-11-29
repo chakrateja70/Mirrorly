@@ -1,7 +1,7 @@
 import {
   Baby, BedDouble, BookOpen, Bus, Car, CarTaxiFront, Clapperboard, Coffee, Cookie, Dumbbell, Fuel, Gamepad2, Gift,
   GraduationCap, HandHeart, HeartPulse, House, Landmark, Music, PawPrint, PiggyBank, Pill, Plane, Receipt, Repeat,
-  Scissors, Shirt, ShieldCheck, ShoppingBag, ShoppingCart, Smartphone, Tag, TrainFront, Utensils, Wifi, Wrench, Zap,
+  Scissors, Shirt, ShieldCheck, ShoppingBag, ShoppingCart, Smartphone, Tag, TrainFront, TrendingUp, Utensils, Wifi, Wrench, Zap,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -43,6 +43,7 @@ const ICONS: [LucideIcon, string[]][] = [
   [PawPrint, ['pet']],
   [Baby, ['kid', 'child', 'baby']],
   [ShieldCheck, ['insur']],
+  [TrendingUp, ['stock', 'share', 'equity', 'mutual']],
   [PiggyBank, ['saving', 'invest', 'sip']],
   [Landmark, ['loan', 'emi', 'bank']],
 ]

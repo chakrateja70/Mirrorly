@@ -198,13 +198,22 @@ export type ChatMessage = {
   ious: Iou[] // recorded, repaid or listed by this reply, as they were then
   health: HealthLogged | null // food, sleep, screen time... this reply logged
   health_answer: HealthAnswer | null // a Food & Health question's answer
+  pots: { name: string; planned: string; spent: string }[] // the money pots what this reply logged came out of, as they were then
   voice: boolean // the user's message was spoken
   age: number // seconds since stored, by the server clock
 }
 /** GET /expenses/page: count/total cover every match; days = full-day totals for the days on this page. */
 export type ExpensePage = { items: Expense[]; count: number; total: string; days: { date: string; spent: string }[] }
+export type SplitPart = { name: string; amount: string }
+export type Income = { id: string; amount: string; received_on: string; source: string; split: SplitPart[] }
+/** GET /money: have = carried + income - spent; pots[0] is Spending, which everyday expenses come out of. */
+export type MoneyView = {
+  month: string; income: string; spent: string; carried: string
+  pots: { name: string; planned: string; spent: string }[]
+}
 export type Summary = {
   month: string
+  income: string // money in this month; income - total = what's left
   total: string
   by_category: { category_id: string; name: string; color: string; spent: string; budget: string | null }[]
   by_day: { date: string; spent: string }[]

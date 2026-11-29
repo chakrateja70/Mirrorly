@@ -1,10 +1,9 @@
 import {
-  Apple, BookOpen, Building2, CircleCheck, Coffee, Footprints, GlassWater, House, Info, Laptop, MonitorOff, MoonStar,
-  PersonStanding, Soup, Sunrise, Sunset, TreeDeciduous, TriangleAlert, UtensilsCrossed, type LucideIcon,
+  Apple, BookOpen, CircleCheck, Coffee, Footprints, GlassWater, Info, Laptop, MonitorOff, MoonStar,
+  PersonStanding, Soup, Sunrise, TriangleAlert, UtensilsCrossed, type LucideIcon,
 } from 'lucide-react'
 import type { Insight, Slot, StopKind, Unit } from '../api'
 import { iso, parseDay } from '../features/expenses/filters'
-import { mins } from './road'
 
 export const addDays = (s: string, n: number) => { const d = parseDay(s); d.setDate(d.getDate() + n); return iso(d) }
 export const nowHHMM = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }
@@ -86,22 +85,5 @@ export const LEVELS = [
   { label: 'Poor', color: 'var(--critical)' }, { label: 'Low', color: '#f97316' }, { label: 'Okay', color: '#eab308' },
   { label: 'Good', color: '#84cc16' }, { label: 'Great', color: 'var(--good)' },
 ]
-
-// ---- the day-sky road: the sky behind each stop follows its time of day (each color has a light and a dark step) ----
-const SKY: [number, string, LucideIcon][] = [ // [from hour, sky, scenery beside the card]
-  [5, 'light-dark(#ffe1c2, #3d2a4f)', Sunrise], // dawn
-  [8, 'light-dark(#d9eeff, #1b2a44)', Building2], // morning
-  [12, 'light-dark(#c2e4ff, #172f4e)', TreeDeciduous], // midday
-  [16, 'light-dark(#ffd0ad, #47283a)', Sunset], // golden hour
-  [19, 'light-dark(#c7b5ff, #291f52)', House], // dusk
-  [21, 'light-dark(#25205b, #0c0a22)', MoonStar], // night
-]
-const skyFor = (hhmm: string) => {
-  const h = mins(hhmm) / 60
-  return SKY.findLast(([from]) => h >= from) ?? SKY[SKY.length - 1] // before 5 AM it's still night
-}
-export const skyAt = (hhmm: string) => skyFor(hhmm)[1]
-export const sceneryAt = (hhmm: string) => skyFor(hhmm)[2]
-export const isNight = (hhmm: string) => { const h = mins(hhmm) / 60; return h >= 21 || h < 5 }
 
 export const pill = 'h-9 rounded-full bg-muted px-3.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground aria-pressed:bg-primary aria-pressed:text-primary-foreground'

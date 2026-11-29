@@ -14,7 +14,8 @@ from app.auth.models import User
 from app.auth.security import DB, CurrentUser
 from app.config import settings
 from app.expenses.models import Category, Expense
-from app.expenses.schemas import ExpenseIn
+from app.expenses.schemas import ExpenseIn, Pot
+from app.expenses.service import pots_hit
 from app.ious.models import Iou
 from app.ious.router import IouIn, IouOut, open_ious, repay
 from app.wellness.router import HealthAnswer, MealOut, add_meal, answer_stats, coach_reply, get_profile, next_stops, save_checkin
@@ -91,6 +92,7 @@ class MessageOut(BaseModel):
     ious: list[IouOut] = []  # IOUs this reply recorded, repaid or listed (as they were then)
     health: HealthLogged | None = None  # food, sleep, screen time... this reply logged
     health_answer: HealthAnswer | None = None  # figures, next stops or suggested foods for a Food & Health question
+    pots: list[Pot] = []  # the money pots what this reply logged came out of, as they were then
     voice: bool = False  # the user's message was spoken
     age: int  # seconds since stored, by the server clock (drives the 1-minute undo window; immune to client clock skew)
 
@@ -107,7 +109,7 @@ def _out(m: ChatMessage, alive: set[str]) -> MessageOut:
     d = m.data or {}
     return MessageOut(
         id=m.id, role=m.role, content=m.content, answer=d.get("answer"), ious=d.get("ious", []), voice=d.get("voice", False),
-        health=d.get("health"), health_answer=d.get("health_answer"),
+        health=d.get("health"), health_answer=d.get("health_answer"), pots=d.get("pots", []),
         logged=[LoggedOut(**x, removed=x["id"] not in alive) for x in d.get("logged", [])],
         age=max(0, int((datetime.now(UTC) - m.created_at).total_seconds())),
     )
@@ -304,51 +306,11 @@ def chat(body: ChatIn, db: DB, user: CurrentUser):
     data, created, override = None, [], None
     if refused:
         data = {"refused": refused}  # whatever the model put in expenses/query is ignored
-    elif result.intent == "log" and result.expenses:
-        try:
-            items = [
-                ExpenseIn(
-                    amount=e.amount.quantize(Decimal("0.01")),
-                    spent_on=e.spent_on,
-                    category_id=(cats.get(e.category.strip().lower()) or cats["other"]).id,
-                    payment_method=e.payment_method,
-                    note=e.note.strip()[:500],
-                )
-                for e in result.expenses
-            ]
-        except (ValidationError, KeyError, InvalidOperation):
-            raise HTTPException(502, "The assistant proposed an invalid expense. Try rephrasing.")
-        created = [Expense(user_id=user.id, **i.model_dump()) for i in items]
-        db.add_all(created)
-        db.flush()  # assigns ids for the snapshots
-        data = {"logged": [Logged.model_validate(e, from_attributes=True).model_dump(mode="json") for e in created]}
+    elif result.intent in RECORDS:
+        data, notes = _record(db, user, result, cats, body.today, created)
+        override = " ".join(filter(None, [result.reply.strip()[:1000] if data else "", *notes])) or None
     elif result.intent == "query" and result.query:
         data = {"answer": run_query(db, user, result.query, cats).model_dump(mode="json")}
-    elif result.intent == "iou" and result.ious:
-        try:
-            items = [
-                IouIn(
-                    person=i.person.strip()[:100], direction=i.direction, amount=i.amount.quantize(Decimal("0.01")),
-                    given_on=i.given_on, due_on=date.fromisoformat(i.due_on) if i.due_on.strip() else None,
-                    note=i.note.strip()[:500],
-                )
-                for i in result.ious
-            ]
-        except (ValueError, InvalidOperation):  # pydantic's ValidationError is a ValueError
-            raise HTTPException(502, "The assistant proposed an invalid IOU. Try rephrasing.")
-        rows = [Iou(user_id=user.id, **i.model_dump()) for i in items]
-        db.add_all(rows)
-        db.flush()
-        data = {"ious": _snapshots(rows)}
-    elif result.intent == "repay" and result.repayments:
-        rows = [iou for p in result.repayments for iou in repay(db, user.id, p.person, p.direction, p.amount)]
-        db.flush()
-        if rows:
-            data = {"ious": _snapshots(rows)}
-        else:  # say so plainly instead of letting the model claim a repayment that didn't happen
-            override = f"I couldn't find an open IOU with {', '.join(sorted({p.person.strip() for p in result.repayments}))}. Check the IOUs page."
-    elif result.intent == "health" and result.health:
-        data, override = _log_health(db, user, result.health, body.today)
     elif result.intent == "health_ask" and result.health_ask:
         data, override = _answer_health(db, user, result.health_ask, body.today, body.now, history)
     elif result.intent == "owed":
@@ -367,3 +329,69 @@ def chat(body: ChatIn, db: DB, user: CurrentUser):
     db.add(reply)
     db.commit()
     return [_out(asked, set()), _out(reply, {str(e.id) for e in created})]
+
+
+RECORDS = {"log", "iou", "repay", "health"}  # intents that write; one message can carry all of their parts
+
+
+def _has_health(h: llm.HealthLog | None) -> bool:
+    return bool(h) and (any(m.text.strip() for m in h.meals) or bool(h.bed_time.strip() or h.wake_time.strip())
+                        or any(getattr(h, k) >= 0 for k in CHECKIN_LIMITS))
+
+
+def _record(db, user: User, result: llm.Extraction, cats: dict, today: date, created: list) -> tuple[dict | None, list[str]]:
+    """Store every part of the message: expenses, IOUs, repayments, food & health. `created` gets the new expenses
+    (for the undo window). Returns the reply's data and notes for parts that couldn't be done."""
+    data: dict = {}
+    notes: list[str] = []
+    if result.expenses:
+        try:
+            items = [
+                ExpenseIn(
+                    amount=e.amount.quantize(Decimal("0.01")),
+                    spent_on=e.spent_on,
+                    category_id=(cats.get(e.category.strip().lower()) or cats["other"]).id,
+                    payment_method=e.payment_method,
+                    note=e.note.strip()[:500],
+                )
+                for e in result.expenses
+            ]
+        except (ValidationError, KeyError, InvalidOperation):
+            raise HTTPException(502, "The assistant proposed an invalid expense. Try rephrasing.")
+        created += [Expense(user_id=user.id, **i.model_dump()) for i in items]
+        db.add_all(created)
+        db.flush()  # assigns ids for the snapshots
+        names = {c.id: c.name for c in cats.values()}
+        data["logged"] = [Logged.model_validate(e, from_attributes=True).model_dump(mode="json") for e in created]
+        if pots := pots_hit(db, user.id, [(e.spent_on, names[e.category_id]) for e in created]):
+            data["pots"] = [p.model_dump(mode="json") for p in pots]
+    if result.ious:
+        try:
+            items = [
+                IouIn(
+                    person=i.person.strip()[:100], direction=i.direction, amount=i.amount.quantize(Decimal("0.01")),
+                    given_on=i.given_on, due_on=date.fromisoformat(i.due_on) if i.due_on.strip() else None,
+                    note=i.note.strip()[:500],
+                )
+                for i in result.ious
+            ]
+        except (ValueError, InvalidOperation):  # pydantic's ValidationError is a ValueError
+            raise HTTPException(502, "The assistant proposed an invalid IOU. Try rephrasing.")
+        rows = [Iou(user_id=user.id, **i.model_dump()) for i in items]
+        db.add_all(rows)
+        db.flush()
+        data["ious"] = _snapshots(rows)
+    if result.repayments:
+        rows = [iou for p in result.repayments for iou in repay(db, user.id, p.person, p.direction, p.amount)]
+        db.flush()
+        if rows:
+            data["ious"] = data.get("ious", []) + _snapshots(rows)
+        else:  # say so plainly instead of letting the model claim a repayment that didn't happen
+            notes.append(f"I couldn't find an open IOU with {', '.join(sorted({p.person.strip() for p in result.repayments}))}. Check the IOUs page.")
+    if result.health and (result.intent == "health" or _has_health(result.health)):  # its own hint when nothing usable
+        health, note = _log_health(db, user, result.health, today)
+        data |= health or {}
+        notes += [note] if note else []
+    if not data and not notes:  # a write intent with nothing usable in it
+        notes.append("Tell me what you spent, what you ate or how you slept, and I'll log it.")
+    return data or None, notes

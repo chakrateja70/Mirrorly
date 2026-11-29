@@ -102,6 +102,30 @@ function AnswerCard({ a, catById, money }: { a: Answer; catById: Map<string, Cat
   )
 }
 
+/** What's left in the money pots an expense came out of, right after it was logged. */
+function PotsLeft({ pots, money }: { pots: ChatMessage['pots']; money: Money }) {
+  return (
+    <Link to="/expenses/money" className="mt-2 grid gap-2 rounded-xl bg-card px-3 py-2.5 text-card-foreground shadow-card transition-colors hover:bg-muted/60">
+      {pots.map((p) => {
+        const left = Number(p.planned) - Number(p.spent)
+        return (
+          <span key={p.name} className="grid gap-1">
+            <span className="flex items-baseline justify-between gap-2 text-xs">
+              <span className="font-medium">{p.name} pot</span>
+              <span className={cn('tabular-nums', left < 0 ? 'font-semibold text-critical' : 'text-muted-foreground')}>
+                {left < 0 ? `${money(-left)} over ${money(p.planned)}` : `${money(left)} left of ${money(p.planned)}`}
+              </span>
+            </span>
+            <span className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
+              <span className={cn('block h-full rounded-full', left < 0 ? 'bg-critical' : 'bg-primary')} style={{ width: `${Math.min(100, (Number(p.spent) / Number(p.planned)) * 100)}%` }} />
+            </span>
+          </span>
+        )
+      })}
+    </Link>
+  )
+}
+
 /** IOUs a reply recorded, repaid or listed; due status is as of today. */
 function IouCards({ ious, money }: { ious: Iou[]; money: Money }) {
   return (
@@ -430,6 +454,7 @@ export default function Chat({ onClose, className }: { onClose?: () => void; cla
                 })}
               </ul>
             )}
+            {m.pots.length > 0 && <PotsLeft pots={m.pots} money={money} />}
             {m.answer && <AnswerCard a={m.answer} catById={catById} money={money} />}
             {m.ious.length > 0 && <IouCards ious={m.ious} money={money} />}
             {m.health && <HealthCard h={m.health} />}

@@ -1,5 +1,5 @@
 import { keepPreviousData, queryOptions, useQuery } from '@tanstack/react-query'
-import { api, queryClient, type Category, type Expense, type ExpensePage, type Summary } from '../../api'
+import { api, queryClient, type Category, type Expense, type ExpensePage, type Income, type MoneyView, type Summary } from '../../api'
 import { pageQuery, type Filters } from './filters'
 
 export const useCategories = () =>
@@ -27,6 +27,12 @@ export const prefetchExpensePage = (f: Filters, page: number) => queryClient.pre
 export const useSummary =(month: string) =>
   useQuery({ queryKey: ['summary', month], queryFn: () => api<Summary>(`/expenses/summary?month=${month}`) })
 
-/** Anything that changes expenses or budgets invalidates all derived views. */
+export const useIncomes = (month: string) =>
+  useQuery({ queryKey: ['incomes', month], queryFn: () => api<Income[]>(`/incomes?month=${month}`) })
+
+export const useMoneyView = (month: string) =>
+  useQuery({ queryKey: ['summary', 'money', month], queryFn: () => api<MoneyView>(`/money?month=${month}`) })
+
+/** Anything that changes expenses, income or budgets invalidates all derived views. */
 export const refreshExpenseData = () =>
-  Promise.all(['expenses', 'summary', 'categories'].map((k) => queryClient.invalidateQueries({ queryKey: [k] })))
+  Promise.all(['expenses', 'summary', 'categories', 'incomes'].map((k) => queryClient.invalidateQueries({ queryKey: [k] })))

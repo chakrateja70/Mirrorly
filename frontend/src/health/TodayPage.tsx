@@ -1,6 +1,6 @@
 import { useMutation } from '@tanstack/react-query'
 import {
-  BedDouble, ChevronLeft, ChevronRight, Dumbbell, Flag, GlassWater, Leaf, LocateFixed, Minus, MoonStar, Plus, RefreshCw,
+  BedDouble, Check, ChevronLeft, ChevronRight, Dumbbell, GlassWater, Leaf, LocateFixed, Minus, MoonStar, Plus, RefreshCw,
   Smartphone, Sparkles, Sunrise, Target, ThumbsDown, ThumbsUp, Trash2, UtensilsCrossed, X, Zap,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -17,11 +17,10 @@ import {
 } from '../api'
 import { SkeletonList } from '../Skeleton'
 import {
-  addDays, FOODS, INSIGHT, isNight, LEVELS, liters, nowHHMM, pill, sceneryAt, skyAt, SLOTS, slotFor, STOP, TAG_LABEL, tagTone, UNITS, unitFor,
+  addDays, FOODS, INSIGHT, LEVELS, liters, nowHHMM, pill, SLOTS, slotFor, STOP, TAG_LABEL, tagTone, UNITS, unitFor,
 } from './health'
 import { refreshHealth, useHealthToday } from './queries'
 import { clock, currentStop, hm, mins, since, slept } from './road'
-import Roadmap, { type RoadStop } from './Roadmap'
 import { Fold, LevelPicker, Ring } from './ui'
 
 type Mode = 'past' | 'today' | 'future'
@@ -471,83 +470,117 @@ function MealDialog({ meal, onClose }: { meal: Meal; onClose: () => void }) {
   )
 }
 
-/** The day as a drive from sunrise to the stars, with "you are here" on today's. */
+/** The day's plan as a timeline: a hero with what's next, then each stop by time, done ones ticked off. */
 function PlanSection({ day, plan, mode, now, meals }: { day: string; plan: DayPlan | null; mode: Mode; now: string; meals: Meal[] }) {
   const make = useMutation({
     mutationFn: () => api<DayPlan>('/wellness/plan', { method: 'POST', body: { day } }),
     onSuccess: () => refreshHealth(),
   })
   const label = mode === 'today' ? "Today's route" : mode === 'future' ? "Tomorrow's route" : "Yesterday's route"
+  const hero = 'relative isolate overflow-hidden rounded-3xl bg-linear-135 from-indigo-600 via-violet-600 to-fuchsia-600 p-5 text-white shadow-xl shadow-violet-500/25 sm:p-6'
 
   if (!plan || make.isPending) {
     return (
-      <Card className="relative isolate gap-3 overflow-hidden px-5 py-6">
-        <span className="absolute -top-16 -right-12 -z-10 size-56 rounded-full bg-amber-300/30 blur-3xl" aria-hidden />
-        <span className="absolute -bottom-20 -left-10 -z-10 size-56 rounded-full bg-violet-400/20 blur-3xl" aria-hidden />
-        <h2 className="text-lg font-semibold tracking-tight">{label}</h2>
-        <p className="text-sm text-muted-foreground">
-          {make.isPending ? "Planning your day around your routine, last night's sleep and what you've been eating…"
-            : 'Your coach turns your routine, sleep, screen time and recent meals into a drive through the day: what to eat and when, when to move, when screens go off.'}
+      <div className={cn(hero, 'grid gap-3')}>
+        <span className="absolute -top-16 -right-12 -z-10 size-56 rounded-full bg-white/15 blur-3xl" aria-hidden />
+        <Sunrise className="absolute -right-6 -bottom-8 -z-10 size-44 text-white/10" strokeWidth={1} aria-hidden />
+        <span className="text-xs font-semibold tracking-wider text-white/90 uppercase">{label}</span>
+        <h2 className="text-2xl leading-tight font-bold tracking-tight">{make.isPending ? 'Planning your day…' : 'Your day, planned around you'}</h2>
+        <p className="text-sm text-white/90">
+          {make.isPending ? "Fitting meals, movement and bedtime around your routine, last night's sleep and what you've been eating."
+            : 'Your coach turns your routine, sleep, screen time and recent meals into a timeline: what to eat and when, when to move, when screens go off.'}
         </p>
-        {make.error && <p className="text-sm text-destructive" role="alert">{make.error.message}</p>}
-        <Button size="lg" className="justify-self-start" disabled={make.isPending} onClick={() => make.mutate()}>
+        {make.error && <p className="rounded-lg bg-white/20 px-3 py-2 text-sm" role="alert">{make.error.message}</p>}
+        <Button size="lg" variant="secondary" className="justify-self-start bg-white text-violet-700 hover:bg-white/90" disabled={make.isPending} onClick={() => make.mutate()}>
           <Sparkles className={cn(make.isPending && 'animate-pulse')} aria-hidden /> {make.isPending ? 'Planning…' : mode === 'future' ? 'Plan tomorrow' : 'Make my plan'}
         </Button>
-      </Card>
+      </div>
     )
   }
 
   const times = plan.stops.map((s) => s.time)
   const at = mode === 'today' ? currentStop(times, now) : -1
   const eaten = new Set(meals.map((m) => m.slot))
-  const stops: RoadStop[] = plan.stops.map((s, i) => {
-    const { Icon, tint, label: kind } = STOP[s.kind]
+  const states = plan.stops.map((s, i) => {
     const ate = mode === 'today' && (s.kind === 'meal' || s.kind === 'snack') && eaten.has(slotFor(Math.floor(mins(s.time) / 60)))
-    const state = mode === 'past' || i < at || (ate && i !== at) ? 'done' : i === at ? 'current' : 'upcoming'
-    return {
-      key: `${i}-${s.time}`, label: clock(s.time), sub: kind, title: s.title, Icon, tint, state,
-      sky: skyAt(s.time), night: isNight(s.time), Scenery: sceneryAt(s.time),
-      children: (s.detail || s.foods.length > 0) && (
-        <>
-          {s.detail && <p className="text-sm text-muted-foreground">{s.detail}</p>}
-          {s.foods.length > 0 && <span className="flex flex-wrap gap-1">{s.foods.map((f) => <span key={f} className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">{f}</span>)}</span>}
-        </>
-      ),
-    }
+    return mode === 'past' || i < at || (ate && i !== at) ? 'done' : i === at ? 'current' : 'upcoming'
   })
-  const done = stops.filter((s) => s.state === 'done').length
-  const next = at >= 0 ? plan.stops[at + 1] : undefined
+  const done = states.filter((x) => x === 'done').length
+  const next = at >= 0 ? plan.stops[at + 1] : mode === 'future' ? plan.stops[0] : undefined
   const toBed = at >= 0 && at < plan.stops.length - 1 ? since(plan.stops[plan.stops.length - 1].time, now) : null
   const reduced = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth')
 
   return (
     <section className="grid gap-4" aria-label={label}>
-      <header className="flex flex-wrap items-start gap-x-3 gap-y-2">
-        <div className="grid min-w-0 flex-1 basis-64 gap-0.5">
-          <h2 className="text-lg font-semibold tracking-tight">{label}</h2>
-          <p className="text-sm text-muted-foreground">{plan.headline}</p>
-        </div>
-        {at >= 0 && (
-          <Button variant="secondary" size="sm" onClick={() => document.querySelector('[data-road-current]')?.scrollIntoView({ block: 'center', behavior: reduced() })}>
-            <LocateFixed aria-hidden /> Now
-          </Button>
-        )}
-        <Button variant="ghost" size="sm" onClick={() => make.mutate()} title="Write a fresh plan from your latest logs"><RefreshCw aria-hidden /> Refresh</Button>
-      </header>
-      {make.error && <p className="text-sm text-destructive" role="alert">{make.error.message}</p>}
-      <Roadmap
-        stops={stops} label={label}
-        start={{ Icon: Sunrise, text: `Rise & shine · ${clock(plan.stops[0].time)}` }}
-        finish={{ Icon: Flag, text: `Goodnight · ${clock(plan.stops[plan.stops.length - 1].time)}` }}
-        banner={mode === 'today' && (
-          <span className="flex items-center gap-2 tabular-nums">
-            <span className="font-semibold">{done}/{stops.length}</span>
-            <span className="h-1.5 w-14 overflow-hidden rounded-full bg-muted" aria-hidden><span className="block h-full rounded-full bg-linear-to-r from-amber-500 to-fuchsia-500" style={{ width: `${(done / stops.length) * 100}%` }} /></span>
-            {next ? <span className="truncate">Next {clock(next.time)} · {next.title}</span> : <span>Last stop: sleep well</span>}
-            {toBed !== null && <span className="hidden text-muted-foreground sm:inline">· {hm(toBed)} to bed</span>}
+      <div className={cn(hero, 'grid gap-3')}>
+        <span className="absolute -top-16 -right-12 -z-10 size-56 rounded-full bg-white/15 blur-3xl" aria-hidden />
+        <div className="flex items-start justify-between gap-2">
+          <span className="text-xs font-semibold tracking-wider text-white/90 uppercase">{label}</span>
+          <span className="flex gap-1">
+            {at >= 0 && (
+              <Button size="sm" variant="ghost" className="h-8 text-white hover:bg-white/15 hover:text-white" onClick={() => document.querySelector('[data-now]')?.scrollIntoView({ block: 'center', behavior: reduced() })}>
+                <LocateFixed aria-hidden /> Now
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" className="h-8 text-white hover:bg-white/15 hover:text-white" disabled={make.isPending} onClick={() => make.mutate()} title="Write a fresh plan from your latest logs">
+              <RefreshCw aria-hidden /> Refresh
+            </Button>
           </span>
+        </div>
+        {next ? (
+          <div className="grid gap-0.5">
+            <span className="text-sm text-white/90">Next · {clock(next.time)}</span>
+            <h2 className="text-2xl leading-tight font-bold tracking-tight">{next.title}</h2>
+          </div>
+        ) : <h2 className="text-2xl leading-tight font-bold tracking-tight">{mode === 'past' ? 'Day complete' : 'Last stop: sleep well'}</h2>}
+        <p className="text-sm text-white/90">{plan.headline}</p>
+        {mode === 'today' && (
+          <div className="grid gap-1.5">
+            <div className="h-2 overflow-hidden rounded-full bg-white/25" role="meter" aria-label="Stops done" aria-valuemin={0} aria-valuemax={states.length} aria-valuenow={done}>
+              <span className="block h-full rounded-full bg-white transition-[width] duration-500" style={{ width: `${(done / states.length) * 100}%` }} />
+            </div>
+            <span className="flex justify-between text-xs text-white/90 tabular-nums">
+              <span>{done} of {states.length} done</span>
+              {toBed !== null && <span>{hm(toBed)} to bed</span>}
+            </span>
+          </div>
         )}
-      />
+      </div>
+      {make.error && <p className="text-sm text-destructive" role="alert">{make.error.message}</p>}
+
+      <Card className="px-3 py-4 sm:px-5">
+        <ol aria-label={`${label} stops`} className="grid">
+          {plan.stops.map((s, i) => {
+            const { Icon, tint, label: kind } = STOP[s.kind]
+            const state = states[i]
+            const last = i === plan.stops.length - 1
+            return (
+              <li key={`${i}-${s.time}`} data-now={state === 'current' || undefined} className="grid grid-cols-[3.75rem_2.25rem_minmax(0,1fr)] gap-x-2">
+                <span className={cn('pt-2 text-right text-xs font-semibold tabular-nums', state === 'upcoming' ? 'text-foreground' : 'text-muted-foreground')}>{clock(s.time)}</span>
+                <span className="relative flex justify-center">
+                  {!last && <span className={cn('absolute top-9 bottom-0 w-0.5 rounded-full', state === 'done' ? 'bg-emerald-500/50' : 'bg-border')} aria-hidden />}
+                  <span className={cn(
+                    'relative z-10 mt-1 grid size-8 place-items-center rounded-full',
+                    state === 'done' ? 'bg-emerald-500 text-white' : state === 'current' ? cn(tint, 'text-white ring-4 ring-violet-500/25') : 'border border-border bg-card text-muted-foreground',
+                  )}>
+                    {state === 'done' ? <Check className="size-4" strokeWidth={3} aria-hidden /> : <Icon className="size-4" aria-hidden />}
+                    {state === 'current' && <span className={cn('absolute inset-0 -z-10 animate-ping rounded-full opacity-40 motion-reduce:animate-none', tint)} aria-hidden />}
+                  </span>
+                </span>
+                <div className={cn('mb-3 grid gap-1 rounded-2xl px-3 py-2', state === 'current' ? 'bg-violet-500/10 ring-1 ring-violet-500/30' : state === 'done' && 'opacity-65')}>
+                  <span className="flex items-center gap-2">
+                    <small className="text-[0.7rem] font-medium tracking-wide text-muted-foreground uppercase">{kind}</small>
+                    {state === 'current' && <span className="rounded-full bg-violet-600 px-2 py-0.5 text-[0.65rem] font-semibold text-white">Now</span>}
+                  </span>
+                  <strong className="text-sm leading-snug font-semibold">{s.title}</strong>
+                  {s.detail && <p className="text-sm text-muted-foreground">{s.detail}</p>}
+                  {s.foods.length > 0 && <span className="flex flex-wrap gap-1">{s.foods.map((f) => <span key={f} className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">{f}</span>)}</span>}
+                </div>
+              </li>
+            )
+          })}
+        </ol>
+      </Card>
       <div className="grid gap-3 sm:grid-cols-2">
         {plan.eat_more.length > 0 && (
           <Card className="gap-2.5 px-4 py-4">
