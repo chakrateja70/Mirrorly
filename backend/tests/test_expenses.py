@@ -44,6 +44,12 @@ def fresh_schema():
     command.upgrade(cfg, "head")
 
 
+@pytest.fixture(autouse=True)
+def health_on(monkeypatch):
+    """These tests cover Food & Health too; test_health_switched_off turns it off."""
+    monkeypatch.setattr(settings, "health_enabled", True)
+
+
 def client_for(email: str, unlock: bool = True) -> TestClient:
     c = TestClient(app, base_url="https://testserver")  # https so the Secure cookie is sent back
     r = c.post("/api/auth/register", json={"email": email, "password": "password123", "name": "T"})
@@ -138,7 +144,7 @@ def test_incomes():
     assert (r.json()["source"], r.json()["split"]) == ("Salary", [
         {"name": "Spending", "amount": "8000"}, {"name": "Savings", "amount": "30000"}, {"name": "Food", "amount": "6000"}, {"name": "Grooming", "amount": "1000"},
         {"name": "Stocks", "amount": "5000"}])
-    assert a.post("/api/incomes", json={"amount": "50000", "received_on": "2026-10-01", "split": [{"name": "Rent", "amount": "1"}]}).status_code == 422
+    assert a.post("/api/incomes", json={"amount": "50000", "received_on": "2026-10-01", "split": [{"name": "   ", "amount": "1"}]}).status_code == 422
     assert a.post("/api/incomes", json={"amount": "100", "received_on": "2026-10-01", "split": [{"name": "Savings", "amount": "101"}]}).status_code == 422
     assert a.post("/api/incomes", json={"amount": "0", "received_on": "2026-10-01"}).status_code == 422
     a.post("/api/expenses", json={"amount": "2500", "spent_on": "2026-10-06", "category_id": food})
@@ -166,6 +172,87 @@ def test_incomes():
     assert b.delete(f"/api/incomes/{nov[0]['id']}").status_code == 404
     assert a.delete(f"/api/incomes/{nov[0]['id']}").status_code == 204
     assert a.get("/api/money", params={"month": "2026-11"}).json()["income"] == "0"
+
+
+def test_money_extras():
+    """Editing income, your own pots, monthly bills, moving money between pots, goals, IOUs, bulk edits."""
+    from datetime import date
+    a, b = client_for("money-a@example.com"), client_for("money-b@example.com")
+    assert a.post("/api/categories", json={"name": "Rent"}).status_code == 201
+    rent, food, transport = cat_id(a, "Rent"), cat_id(a, "Food"), cat_id(a, "Transport")
+    month = f"{date.today():%Y-%m}"
+    first = f"{month}-01"
+
+    # your own pot: Rent expenses come out of the Rent pot; it's offered again next time
+    inc = a.post("/api/incomes", json={"amount": "50000", "received_on": first, "split": [
+        {"name": "rent ", "amount": "15000"}, {"name": "Savings", "amount": "10000"}, {"name": "Food", "amount": "3000"}]}).json()
+    assert [p["name"] for p in inc["split"]] == ["Spending", "rent", "Savings", "Food"]
+
+    # editing an income replaces it whole
+    r = a.put(f"/api/incomes/{inc['id']}", json={"amount": "60000", "received_on": first, "source": "Salary", "split": [
+        {"name": "Rent", "amount": "15000"}, {"name": "Savings", "amount": "10000"}, {"name": "Food", "amount": "3000"}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["amount"] == "60000.00" and r.json()["split"][0] == {"name": "Spending", "amount": "32000"}
+    assert b.put(f"/api/incomes/{inc['id']}", json={"amount": "1", "received_on": first}).status_code == 404
+
+    # a monthly bill: the first one is added at once, the next is due next month
+    r = a.post("/api/recurring", json={"amount": "15000", "category_id": rent, "note": "Flat rent", "first_on": first})
+    assert r.status_code == 201, r.text
+    bill = r.json()
+    assert bill["day"] == 1 and bill["next_on"] > first
+    rents = [e for e in a.get("/api/expenses", params={"start": first, "end": str(date.today())}).json() if e["category_id"] == rent]
+    assert [(e["amount"], e["note"]) for e in rents] == [("15000.00", "Flat rent")]
+    m = a.get("/api/money", params={"month": month}).json()
+    pots = {p["name"]: (p["planned"], p["spent"]) for p in m["pots"]}
+    assert pots["Rent"] == ("15000", "15000.00") and m["bills_due"] == "0"
+    assert m["pot_names"][:5] == ["Savings", "Stocks", "Clothing", "Grooming", "Food"] and "Rent" in m["pot_names"]
+    # a bill later this month counts as still due (when there is a later day this month)
+    if date.today().day < 28:
+        later = f"{month}-28"
+        a.post("/api/recurring", json={"amount": "499", "category_id": transport, "note": "Metro pass", "first_on": later})
+        assert a.get("/api/money", params={"month": month}).json()["bills_due"] == "499.00"
+    assert len(a.get("/api/recurring").json()) == (2 if date.today().day < 28 else 1)
+    assert b.delete(f"/api/recurring/{bill['id']}").status_code == 404
+    assert a.patch(f"/api/recurring/{bill['id']}", json={"amount": "16000"}).json()["amount"] == "16000.00"
+    assert a.delete(f"/api/recurring/{bill['id']}").status_code == 204
+    assert len([e for e in a.get("/api/expenses", params={"start": first, "end": str(date.today())}).json() if e["category_id"] == rent]) == 1  # stays
+
+    # moving money: Food spent 3,500 of 3,000; take 1,000 from Spending
+    a.post("/api/expenses", json={"amount": "3500", "spent_on": first, "category_id": food})
+    r = a.post("/api/transfers", json={"month": month, "from_pot": "spending", "to_pot": "food", "amount": "1000"})
+    assert r.status_code == 201, r.text
+    assert (r.json()["from_pot"], r.json()["to_pot"]) == ("Spending", "Food")
+    m = a.get("/api/money", params={"month": month}).json()
+    pots = {p["name"]: (p["planned"], p["spent"]) for p in m["pots"]}
+    assert pots["Food"] == ("4000.00", "3500.00") and pots["Spending"][0] == "31000.00"
+    assert [t["amount"] for t in m["transfers"]] == ["1000.00"]
+    assert a.post("/api/transfers", json={"month": month, "from_pot": "Savings", "to_pot": "Food", "amount": "10000.01"}).status_code == 422
+    assert a.post("/api/transfers", json={"month": month, "from_pot": "Stocks", "to_pot": "Food", "amount": "1"}).status_code == 422  # empty pot
+    assert a.post("/api/transfers", json={"month": month, "from_pot": "Food", "to_pot": "food", "amount": "1"}).status_code == 422
+    assert b.delete(f"/api/transfers/{r.json()['id']}").status_code == 404
+    assert a.delete(f"/api/transfers/{r.json()['id']}").status_code == 204
+
+    # goals: progress across months, and what to put in each month to make it
+    by = f"{date.today().year + 1}-{date.today().month:02d}"  # 13 months from now, this one included
+    assert a.put("/api/goals", json={"pot": "savings", "target": "140000", "by_month": by}).status_code == 204
+    assert a.put("/api/goals", json={"pot": "Savings", "target": "140000", "by_month": by}).status_code == 204  # updates, no duplicate
+    g = a.get("/api/money", params={"month": month}).json()["goals"]
+    assert [(x["pot"], x["saved"], x["per_month"]) for x in g] == [("Savings", "10000", "10000")]  # 130,000 over 13 months
+    assert a.delete(f"/api/goals/{g[0]['id']}").status_code == 204
+
+    # IOUs show next to the money, outside its figures
+    a.post("/api/ious", json={"person": "Rahul", "direction": "lent", "amount": "500", "given_on": first})
+    m = a.get("/api/money", params={"month": month}).json()
+    assert (m["owed_to_you"], m["you_owe"]) == ("500.00", "0")
+
+    # bulk: move to a category, then delete; another user's ids are untouched
+    ids = [a.post("/api/expenses", json={"amount": "10", "spent_on": first, "category_id": food}).json()["id"] for _ in range(3)]
+    other = b.post("/api/expenses", json={"amount": "10", "spent_on": first, "category_id": cat_id(b, "Food")}).json()["id"]
+    assert a.post("/api/expenses/bulk", json={"ids": [*ids, other], "category_id": transport}).json() == {"count": 3}
+    assert a.post("/api/expenses/bulk", json={"ids": ids, "category_id": cat_id(b, "Food")}).status_code == 404
+    assert a.post("/api/expenses/bulk", json={"ids": ids}).status_code == 422  # neither action
+    assert a.post("/api/expenses/bulk", json={"ids": [*ids, other], "delete": True}).json() == {"count": 3}
+    assert len(b.get("/api/expenses", params={"start": first, "end": first}).json()) == 1
 
 
 def test_chat_logs_everything_in_one_message(monkeypatch):
@@ -848,3 +935,34 @@ def test_wellness(monkeypatch):
 
     reply, _ = ask("advice", "", client=other)  # no profile yet
     assert reply["content"].startswith("Set up Food & Health first") and reply["health_answer"] is None
+
+
+def test_health_switched_off(monkeypatch):
+    """HEALTH_ENABLED off: the app is told to hide it, and the assistant neither logs nor answers food & health."""
+    monkeypatch.setattr(settings, "health_enabled", False)
+    c = client_for("nohealth@example.com")
+    assert c.get("/api/auth/me").json()["health"] is False
+    monkeypatch.setattr(settings, "groq_api_key", "test-key")
+    blank_health = {"day": "", "meals": [], "bed_time": "", "wake_time": "", "sleep_minutes": -1, "screen_minutes": -1, "water_ml": -1, "exercise_minutes": -1}
+    base = {"expenses": [], "query": BLANK_QUERY, "ious": [], "repayments": [], "health": blank_health,
+            "health_ask": {"topic": "advice", "start": "", "end": "", "label": ""}, "reply": "Logged!"}
+
+    def ask(text, **answer):
+        post, sent = fake_groq({**base, **answer})
+        monkeypatch.setattr(llm.httpx, "post", post)
+        r = c.post("/api/assistant/chat", json={"message": text, "today": "2026-11-21"})
+        assert r.status_code == 200, r.text
+        assert "Food & Health has" not in sent[-1]["messages"][0]["content"]  # the prompt doesn't advertise it
+        return r.json()[1]
+
+    meal = {**blank_health, "day": "2026-11-21", "meals": [{"slot": "breakfast", "eaten_at": "", "text": "2 idli"}]}
+    reply = ask("2 idli for breakfast", intent="health", health=meal)
+    assert reply["health"] is None and "Food" not in reply["content"] and "expenses" in reply["content"]
+    assert ask("how did I sleep this week?", intent="health_ask")["health_answer"] is None
+    assert "Food & Health" not in ask("tell me a joke", intent="off_topic")["content"]
+    # food with a price: the expense is still logged, the meal isn't
+    lunch = ask("biryani for lunch, 250", intent="health", health=meal, expenses=[
+        {"amount": 250, "category": "Food", "spent_on": "2026-11-21", "payment_method": "upi", "note": "Biryani"}])
+    assert [e["note"] for e in lunch["logged"]] == ["Biryani"] and lunch["health"] is None
+    monkeypatch.setattr(settings, "health_enabled", True)
+    assert c.get("/api/auth/me").json()["health"] is True

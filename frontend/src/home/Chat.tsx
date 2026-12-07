@@ -29,6 +29,8 @@ const SUGGESTIONS = [
   'I purchased a soap of cost 20 rupees',
   'How much did I spend on food this month?',
   'I gave 500 to Rahul, he will return it in 5 days',
+]
+const HEALTH_SUGGESTIONS = [ // only when Food & Health is switched on
   'Slept at 1 am, woke at 8, had idli and sambar',
   'What should I eat for dinner?',
   'How much did I sleep this week?',
@@ -174,7 +176,6 @@ function HealthCard({ h }: { h: HealthLogged }) {
                   {tags.map((t) => <span key={t} className={cn('rounded-full px-1.5 text-[0.68rem] font-medium', tagTone(t))}>{TAG_LABEL[t] ?? t}</span>)}
                 </span>
               </span>
-              <small className="text-xs text-muted-foreground tabular-nums">≈ {m.kcal} kcal</small>
             </li>
           )
         })}
@@ -240,7 +241,6 @@ function HealthAnswerCard({ a }: { a: HealthAnswer }) {
             <li key={m.id} className="flex gap-2 text-sm">
               <span className="w-24 flex-none text-xs text-muted-foreground">{a.start !== a.end && `${shortDate(m.day)} · `}{SLOTS.find((s) => s.value === m.slot)?.label}</span>
               <span className="min-w-0 flex-1 truncate">{m.items.map((i) => i.name).join(', ') || m.text}</span>
-              <small className="text-xs text-muted-foreground tabular-nums">≈ {m.kcal}</small>
             </li>
           ))}
         </ul>
@@ -280,7 +280,9 @@ function HealthAnswerCard({ a }: { a: HealthAnswer }) {
 
 export default function Chat({ onClose, className }: { onClose?: () => void; className?: string }) {
   const money = useMoney()
-  const firstName = useMe().data?.name.split(' ')[0]
+  const me = useMe().data
+  const firstName = me?.name.split(' ')[0]
+  const health = me?.health ?? false
   const categories = useCategories()
   const catById = new Map(categories.data?.map((c) => [c.id, c]))
   const history = useQuery({ queryKey: ['chat'], queryFn: async () => stamp(await api<ChatMessage[]>('/assistant/messages')) })
@@ -376,7 +378,7 @@ export default function Chat({ onClose, className }: { onClose?: () => void; cla
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="font-semibold tracking-tight">Ask Mirrorly</h2>
-          <p className="text-sm text-muted-foreground">Money, food &amp; sleep · log or ask</p>
+          <p className="text-sm text-muted-foreground">{health ? 'Money, food & sleep · log or ask' : 'Money in & out · log or ask'}</p>
         </div>
         {msgs.length > 0 && (
           <Button
@@ -406,10 +408,10 @@ export default function Chat({ onClose, className }: { onClose?: () => void; cla
             <Orb className="mb-1 size-16" />
             <div>
               <p className="font-semibold tracking-tight">Hi {firstName}, I'm Mirrorly</p>
-              <p className="text-sm text-muted-foreground">Tell me what you spent, ate or slept, or ask about your spending. Try:</p>
+              <p className="text-sm text-muted-foreground">{health ? 'Tell me what you spent, ate or slept, or ask about your spending. Try:' : 'Tell me what you spent or lent, or ask about your spending. Try:'}</p>
             </div>
             <div className="flex flex-wrap justify-center gap-2">
-              {SUGGESTIONS.map((s) => (
+              {(health ? [...SUGGESTIONS, ...HEALTH_SUGGESTIONS] : SUGGESTIONS).map((s) => (
                 <button key={s} className="rounded-full bg-card px-3.5 py-2 text-sm shadow-card transition-colors hover:bg-accent hover:text-accent-foreground" onClick={() => submit(s)}>
                   {s}
                 </button>
@@ -457,8 +459,8 @@ export default function Chat({ onClose, className }: { onClose?: () => void; cla
             {m.pots.length > 0 && <PotsLeft pots={m.pots} money={money} />}
             {m.answer && <AnswerCard a={m.answer} catById={catById} money={money} />}
             {m.ious.length > 0 && <IouCards ious={m.ious} money={money} />}
-            {m.health && <HealthCard h={m.health} />}
-            {m.health_answer && <HealthAnswerCard a={m.health_answer} />}
+            {health && m.health && <HealthCard h={m.health} />}
+            {health && m.health_answer && <HealthAnswerCard a={m.health_answer} />}
           </div>
         ))}
 

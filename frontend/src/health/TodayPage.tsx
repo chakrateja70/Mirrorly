@@ -1,7 +1,7 @@
 import { useMutation } from '@tanstack/react-query'
 import {
   BedDouble, Check, ChevronLeft, ChevronRight, Dumbbell, GlassWater, Leaf, LocateFixed, Minus, MoonStar, Plus, RefreshCw,
-  Smartphone, Sparkles, Sunrise, Target, ThumbsDown, ThumbsUp, Trash2, UtensilsCrossed, X, Zap,
+  Smartphone, Sparkles, Sunrise, Target, ThumbsDown, ThumbsUp, Trash2, UtensilsCrossed, Zap,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useOutletContext } from 'react-router-dom'
@@ -13,11 +13,11 @@ import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 import {
   api, queryClient, today, type CheckIn, type DayPlan, type HealthDay, type HealthProfile, type HealthToday, type Insight, type Meal, type Slot,
-  type Targets, type Unit,
+  type Targets,
 } from '../api'
 import { SkeletonList } from '../Skeleton'
 import {
-  addDays, FOODS, INSIGHT, LEVELS, liters, nowHHMM, pill, SLOTS, slotFor, STOP, TAG_LABEL, tagTone, UNITS, unitFor,
+  addDays, INSIGHT, LEVELS, liters, nowHHMM, pill, SLOTS, slotFor, STOP, TAG_LABEL, tagTone,
 } from './health'
 import { refreshHealth, useHealthToday } from './queries'
 import { clock, currentStop, hm, mins, since, slept } from './road'
@@ -97,14 +97,13 @@ export default function TodayPage() {
 
 /** Four rings: where today stands at a glance. Tap one to open its section. */
 function Rings({ log, t, onJump }: { log: HealthDay; t: Targets; onJump: (k: keyof Folds) => void }) {
-  const kcal = log.meals.reduce((s, m) => s + m.kcal, 0)
   return (
     <Card className="grid grid-cols-4 gap-1 px-2 py-3">
       <Ring label="Sleep" value={log.sleep_minutes ?? 0} max={t.sleep_need} display={log.sleep_minutes != null ? hm(log.sleep_minutes) : '–'} sub={`of ${hm(t.sleep_need)}`} color="#6366f1" onClick={() => onJump('sleep')} />
       <Ring label="Water" value={log.water_ml ?? 0} max={t.water_ml} display={liters(log.water_ml ?? 0).replace(' ml', '')} sub={`of ${liters(t.water_ml)}`} color="#0ea5e9" onClick={() => onJump('water')} />
       <Ring
-        label="Food" value={t.kcal ? kcal : log.meals.length} max={t.kcal ?? 3} display={t.kcal ? kcal.toLocaleString() : String(log.meals.length)}
-        sub={t.kcal ? `of ${t.kcal.toLocaleString()} kcal` : 'meals'} color="#10b981" onClick={() => onJump('meals')}
+        label="Food" value={log.meals.length} max={3} display={String(log.meals.length)}
+        sub={log.meals.length === 1 ? 'meal' : 'meals'} color="#10b981" onClick={() => onJump('meals')}
       />
       <Ring
         label="Screen" value={log.screen_minutes ?? 0} max={t.screen_target} display={log.screen_minutes != null ? hm(log.screen_minutes) : '–'}
@@ -147,8 +146,6 @@ function TargetsFold({ t, open, onOpenChange }: { t: Targets; open: boolean; onO
     ['Dinner by', clock(t.dinner_by), '2.5 h before bed'],
     ['Last tea or coffee', clock(t.caffeine_by), '8 h before bed'],
     ['Water', liters(t.water_ml)],
-    ...(t.kcal ? [['Energy', `≈ ${t.kcal.toLocaleString()} kcal`] as [string, string]] : []),
-    ['Protein', `≈ ${t.protein_g} g`],
   ]
   return (
     <Fold id="fold-targets" Icon={Target} tint="bg-amber-500/15 text-amber-600 dark:text-amber-300" title="Today's targets" summary={`Bed by ${clock(t.bedtime)} · screens ≤ ${hm(t.screen_target)} · ${liters(t.water_ml)} water`} open={open} onOpenChange={onOpenChange}>
@@ -180,7 +177,6 @@ function Logs({ day, mode, log, t, profile, fold }: {
   const saveScreen = () => screen !== log.screen_minutes && save.mutate({ screen_minutes: screen === null ? null : Math.min(screen, 1440) })
   const water = log.water_ml ?? 0
   const addWater = (ml: number) => save.mutate({ water_ml: Math.min(10000, Math.max(0, water + ml)) })
-  const kcal = log.meals.reduce((s, m) => s + m.kcal, 0)
   const status = save.isError ? <span className="text-destructive">{save.error.message}</span> : save.isPending ? 'Saving…' : null
 
   return (
@@ -236,7 +232,7 @@ function Logs({ day, mode, log, t, profile, fold }: {
         </form>
       </Fold>
 
-      <MealsFold day={day} mode={mode} meals={log.meals} profile={profile} kcal={kcal} t={t} fold={fold('meals')} />
+      <MealsFold day={day} mode={mode} meals={log.meals} profile={profile} fold={fold('meals')} />
 
       <Fold
         id="fold-screen" Icon={Smartphone} tint="bg-rose-500/15 text-rose-600 dark:text-rose-300" title="Screen time" {...fold('screen')}
@@ -279,27 +275,20 @@ function Logs({ day, mode, log, t, profile, fold }: {
   )
 }
 
-/** The model's amount without the food's own name: ("Idli", "2 idlis") -> "2" */
-function amount(name: string, qty: string) {
-  const at = qty.toLowerCase().indexOf(name.toLowerCase())
-  if (at < 0) return qty
-  return (qty.slice(0, at) + qty.slice(at + name.length).replace(/^s(?=\s|$)/i, '')).replace(/\s+/g, ' ').trim()
-}
-const mealName = (m: Meal) => m.items.map((i) => (amount(i.name, i.qty) ? `${i.name} (${amount(i.name, i.qty)})` : i.name)).join(', ') || m.text
+const mealName = (m: Meal) => m.text || m.items.map((i) => i.name).join(', ')
 const uniqueTags = (m: Meal) => [...new Set(m.items.flatMap((i) => i.tags))]
 
-/** Meals by slot: what's logged (tap to edit) and an "Add" that opens the portion builder for that slot. */
-function MealsFold({ day, mode, meals, profile, kcal, t, fold }: {
-  day: string; mode: Mode; meals: Meal[]; profile: HealthProfile; kcal: number; t: Targets; fold: { open: boolean; onOpenChange: (o: boolean) => void }
+/** Meals by slot: what's logged (tap to edit) and an "Add" for that slot. No calories or portions: just what was eaten. */
+function MealsFold({ day, mode, meals, profile, fold }: {
+  day: string; mode: Mode; meals: Meal[]; profile: HealthProfile; fold: { open: boolean; onOpenChange: (o: boolean) => void }
 }) {
   const [adding, setAdding] = useState<Slot | null>(null)
   const [editing, setEditing] = useState<Meal | null>(null)
-  const protein = meals.reduce((s, m) => s + m.items.reduce((p, i) => p + i.protein_g, 0), 0)
   const [suggested] = useState(() => slotFor(new Date().getHours())) // the meal you are probably logging now
   return (
     <Fold
       id="fold-meals" Icon={UtensilsCrossed} tint="bg-emerald-500/15 text-emerald-600 dark:text-emerald-300" title="Meals" {...fold}
-      summary={meals.length ? `${meals.length} logged · ≈ ${kcal.toLocaleString()}${t.kcal ? ` of ${t.kcal.toLocaleString()}` : ''} kcal · ≈ ${protein} of ${t.protein_g} g protein` : 'Add what you eat, with amounts'}
+      summary={meals.length ? `${meals.length} logged` : 'Add what you eat'}
     >
       <div className="grid gap-2.5">
         {SLOTS.map((s) => {
@@ -312,7 +301,7 @@ function MealsFold({ day, mode, meals, profile, kcal, t, fold }: {
                 <span className="grid min-w-0 flex-1">
                   <strong className="text-sm font-semibold">{s.label}</strong>
                   <small className="truncate text-xs text-muted-foreground">
-                    {here.length ? `≈ ${here.reduce((a, m) => a + m.kcal, 0)} kcal${here[0].eaten_at ? ` · ${clock(here[0].eaten_at)}` : ''}` : profile.usual_meals[s.value]?.food ? `Usually: ${profile.usual_meals[s.value]!.food}` : 'Nothing yet'}
+                    {here.length ? (here[0].eaten_at ? clock(here[0].eaten_at) : 'Logged') : profile.usual_meals[s.value]?.food ? `Usually: ${profile.usual_meals[s.value]!.food}` : 'Nothing yet'}
                   </small>
                 </span>
                 {!open && (
@@ -324,8 +313,7 @@ function MealsFold({ day, mode, meals, profile, kcal, t, fold }: {
               {here.map((m) => (
                 <button key={m.id} onClick={() => setEditing(m)} className="grid gap-1 rounded-lg bg-muted/50 px-3 py-2 text-left transition-colors hover:bg-muted">
                   <span className="text-sm">{mealName(m)}</span>
-                  <span className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-                    ≈ {m.kcal} kcal
+                  <span className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground empty:hidden">
                     {uniqueTags(m).slice(0, 4).map((tag) => <span key={tag} className={cn('rounded-full px-1.5 py-0.5 text-[0.68rem] font-medium', tagTone(tag))}>{TAG_LABEL[tag] ?? tag}</span>)}
                   </span>
                 </button>
@@ -335,85 +323,37 @@ function MealsFold({ day, mode, meals, profile, kcal, t, fold }: {
           )
         })}
       </div>
-      <small className="text-xs text-muted-foreground">Calories and protein are estimates from the amounts you enter. You can also tell the assistant: "2 chapati and dal for dinner".</small>
-      <datalist id="foods">{FOODS.map((x) => <option key={x} value={x} />)}</datalist>
+      <small className="text-xs text-muted-foreground">You can also tell the assistant: "2 chapati and dal for dinner".</small>
       {editing && <MealDialog meal={editing} onClose={() => setEditing(null)} />}
     </Fold>
   )
 }
 
-type Row = { name: string; qty: string; unit: Unit; auto: boolean } // auto: amount still the default, follows the food's usual measure
-const blank = (): Row => ({ name: '', qty: '1', unit: 'serving', auto: true })
-/** "2 idli" -> {name: idli, qty: 2, unit: piece} */
-function rowFrom(text: string): Row {
-  const m = text.trim().match(/^(\d+(?:\.\d+)?)\s*(.*)$/)
-  const name = (m ? m[2] : text).trim()
-  const hint = unitFor(name)
-  return { name, qty: m ? m[1] : String(hint.qty), unit: hint.unit, auto: !m }
-}
-
-/** Food + amount + unit per row (rice 1.5 cup, paneer 100 g, buttermilk 250 ml): exact amounts give better estimates. */
+/** What you ate, in your own words ("2 idli, sambar, filter coffee"). */
 function MealBuilder({ day, slot, usual, isToday, onClose }: { day: string; slot: Slot; usual: string; isToday: boolean; onClose: () => void }) {
-  const [rows, setRows] = useState<Row[]>([blank()])
   const [at, setAt] = useState(isToday ? nowHHMM() : '')
-  const [describe, setDescribe] = useState(false)
   const [text, setText] = useState('')
-  const filled = rows.filter((r) => r.name.trim() && Number(r.qty) > 0)
   const save = useMutation({
-    mutationFn: () => api<Meal>('/wellness/meals', {
-      method: 'POST',
-      body: { day, slot, eaten_at: at || null, ...(describe ? { text: text.trim() } : { items: filled.map((r) => ({ name: r.name.trim(), qty: Number(r.qty), unit: r.unit })) }) },
-    }),
+    mutationFn: () => api<Meal>('/wellness/meals', { method: 'POST', body: { day, slot, eaten_at: at || null, text: text.trim() } }),
     onSuccess: () => { refreshHealth(); onClose() },
   })
-  const setRow = (i: number, patch: Partial<Row>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)))
   const label = SLOTS.find((s) => s.value === slot)!.label.toLowerCase()
 
   return (
     <form className="grid gap-2.5" onSubmit={(e) => { e.preventDefault(); save.mutate() }}>
-      {usual && !describe && (
-        <button type="button" onClick={() => setRows(usual.split(',').map(rowFrom).filter((r) => r.name))} className="flex items-center gap-1.5 justify-self-start rounded-full bg-emerald-500/12 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-300">
+      {usual && !text && (
+        <button type="button" onClick={() => setText(usual)} className="flex items-center gap-1.5 justify-self-start rounded-full bg-emerald-500/12 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-300">
           <Sparkles className="size-3.5" aria-hidden /> Fill in my usual: {usual}
         </button>
       )}
-      {describe ? (
-        <Input autoFocus aria-label={`Describe your ${label}`} maxLength={300} value={text} onChange={(e) => setText(e.target.value)} placeholder="e.g. 2 idli, sambar, half cup chutney, filter coffee" />
-      ) : (
-        <div className="grid gap-2">
-          <div className="hidden grid-cols-[minmax(0,1fr)_4.5rem_6rem_2rem] gap-1.5 px-0.5 text-[0.7rem] font-medium text-muted-foreground sm:grid" aria-hidden>
-            <span>Food</span><span>Amount</span><span>Unit</span><span />
-          </div>
-          {rows.map((r, i) => (
-            // phones: the food on its own line, amount and unit under it; wider screens: one line
-            <div key={i} className="grid grid-cols-[5rem_minmax(0,1fr)_2rem] items-center gap-1.5 rounded-xl bg-card p-1.5 sm:grid-cols-[minmax(0,1fr)_4.5rem_6rem_2rem] sm:bg-transparent sm:p-0">
-              <Input
-                aria-label={`Food ${i + 1}`} list="foods" maxLength={60} autoFocus={i === rows.length - 1 && i > 0} placeholder="Food, e.g. Rice" value={r.name}
-                className="col-span-2 sm:col-span-1"
-                onChange={(e) => { const name = e.target.value; setRow(i, { name, ...(r.auto ? { unit: unitFor(name).unit, qty: String(unitFor(name).qty) } : {}) }) }}
-              />
-              <Button type="button" variant="ghost" size="icon" className="size-8 sm:order-last" aria-label={`Remove food ${i + 1}`} disabled={rows.length === 1} onClick={() => setRows(rows.filter((_, j) => j !== i))}><X aria-hidden /></Button>
-              <Input aria-label={`Amount of food ${i + 1}`} type="number" inputMode="decimal" min={0} step="any" className="px-2.5 tabular-nums" value={r.qty} onChange={(e) => setRow(i, { qty: e.target.value, auto: false })} />
-              <select
-                aria-label={`Unit for food ${i + 1}`} value={r.unit} onChange={(e) => setRow(i, { unit: e.target.value as Unit, auto: false })}
-                className="h-10 rounded-lg bg-muted px-2 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/25"
-              >
-                {UNITS.map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
-              </select>
-            </div>
-          ))}
-          <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => setRows([...rows, blank()])}><Plus aria-hidden /> Add another food</Button>
-        </div>
-      )}
+      <Input autoFocus aria-label={`What you had for ${label}`} maxLength={300} value={text} onChange={(e) => setText(e.target.value)} placeholder="e.g. 2 idli, sambar, filter coffee" />
       <div className="flex flex-wrap items-center gap-2">
         <Label htmlFor={`at-${slot}`} className="text-xs text-muted-foreground">At</Label>
         <Input id={`at-${slot}`} type="time" className="w-36" value={at} onChange={(e) => setAt(e.target.value)} />
-        <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => setDescribe(!describe)}>{describe ? 'Enter foods with amounts' : 'Describe it instead'}</button>
       </div>
       {save.error && <p className="text-sm text-destructive" role="alert">{save.error.message}</p>}
       <div className="flex gap-2">
-        <Button disabled={save.isPending || (describe ? !text.trim() : !filled.length)}>
-          {save.isPending ? <><Sparkles className="animate-pulse" aria-hidden /> Reading…</> : `Save ${label}`}
-        </Button>
+        <Button disabled={save.isPending || !text.trim()}>{save.isPending ? 'Saving…' : `Save ${label}`}</Button>
         <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
       </div>
     </form>
@@ -437,7 +377,7 @@ function MealDialog({ meal, onClose }: { meal: Meal; onClose: () => void }) {
         <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); save.mutate() }}>
           <DialogHeader>
             <DialogTitle>Edit meal</DialogTitle>
-            <DialogDescription>Change what you ate and it's read again.</DialogDescription>
+            <DialogDescription>Change what you ate, or when.</DialogDescription>
           </DialogHeader>
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="Which meal">
             {SLOTS.map((s) => <button key={s.value} type="button" className={cn(pill, 'h-8 px-3')} aria-pressed={d.slot === s.value} onClick={() => setD({ ...d, slot: s.value })}>{s.label}</button>)}
@@ -450,11 +390,6 @@ function MealDialog({ meal, onClose }: { meal: Meal; onClose: () => void }) {
             <Label htmlFor="meal-at">When</Label>
             <Input id="meal-at" type="time" className="w-32" value={d.eaten_at} onChange={(e) => setD({ ...d, eaten_at: e.target.value })} />
           </div>
-          {meal.items.length > 0 && (
-            <ul className="grid gap-1 rounded-xl bg-muted p-3 text-sm">
-              {meal.items.map((i, n) => <li key={n} className="flex justify-between gap-3"><span>{i.name} <small className="text-muted-foreground">{i.qty}</small></span><span className="text-muted-foreground tabular-nums">≈ {i.kcal} kcal · {i.protein_g} g</span></li>)}
-            </ul>
-          )}
           {error && <p className="text-sm text-destructive" role="alert">{error.message}</p>}
           <DialogFooter className="flex-row gap-2">
             <Button type="button" variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" disabled={remove.isPending} onClick={() => confirm('Delete this meal?') && remove.mutate()}>

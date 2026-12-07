@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import type { Expense } from '../../api'
 import { categoryIcon } from './categoryIcon.ts'
-import { activeCount, applyFilters, initialFilters, monthsSpanned, pageNumbers, pageQuery, periodRange } from './filters.ts'
+import { activeCount, applyFilters, initialFilters, monthsSpanned, ordinal, pageNumbers, pageQuery, periodRange } from './filters.ts'
 
 const jan15 = new Date(2026, 0, 15)
 assert.deepEqual(periodRange('today', jan15), ['2026-01-15', '2026-01-15'])
@@ -54,4 +54,7 @@ for (const [name, want] of [
   ['Health', 'HeartPulse'], ['Entertainment', 'Clapperboard'], ['Other', 'Tag'], ['Travel', 'Plane'], ['Business', 'Tag'], // "bus" is whole-word only
   ['Buses', 'Bus'], ['Home loan', 'House'], ['Fast food', 'Utensils'], ['', 'Tag'],
 ]) assert.equal(icon(name), want, name)
+// ordinal: day of the month for monthly bills
+assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 31].map(ordinal), ['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '23rd', '31st'])
+
 console.log('filters ok')

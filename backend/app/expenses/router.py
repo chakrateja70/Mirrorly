@@ -7,14 +7,14 @@ from typing import Annotated
 
 import jwt
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Response
-from sqlalchemy import func, select
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.auth.security import DB, CurrentUser
 from app.config import settings
 from app.expenses import schemas as s
-from app.expenses.models import Category, Expense, Income
-from app.expenses.service import money_view, month_range, monthly_summary
+from app.expenses.models import Category, Expense, Income, PotGoal, PotTransfer, RecurringExpense
+from app.expenses.service import add_due_bills, money_view, month_pots, month_range, monthly_summary
 
 router = APIRouter(tags=["expenses"])
 
@@ -127,6 +127,7 @@ def list_expenses(start: date, end: date, db: DB, user: CurrentUser):
     """All expenses in [start, end], newest first (Analytics). Category/method/amount filters run client-side."""
     if start > end:
         raise HTTPException(422, "start must be on or before end")
+    add_due_bills(db, user.id)
     # ponytail: unpaginated range fetch; fine for personal volumes, paginate if ranges reach ~10k rows
     q = select(Expense).where(Expense.user_id == user.id, Expense.spent_on.between(start, end))
     return db.scalars(q.order_by(Expense.spent_on.desc(), Expense.created_at.desc())).all()
@@ -146,6 +147,7 @@ def page_expenses(
     count/total cover every match; days has full-day totals for the days on this page (a day can span pages)."""
     if start > end:
         raise HTTPException(422, "start must be on or before end")
+    add_due_bills(db, user.id)
     where = [Expense.user_id == user.id, Expense.spent_on.between(start, end)]
     if category:
         where.append(Expense.category_id.in_(category))
@@ -170,6 +172,7 @@ def page_expenses(
 
 @router.get("/expenses/summary", response_model=s.Summary)
 def summary(month: s.Month, db: DB, user: CurrentUser):
+    add_due_bills(db, user.id)
     return monthly_summary(db, user.id, month)
 
 
@@ -202,6 +205,19 @@ def delete_expense(id: uuid.UUID, db: DB, user: CurrentUser):
     db.commit()
 
 
+@router.post("/expenses/bulk")
+def bulk_expenses(body: s.BulkIn, db: DB, user: CurrentUser) -> dict:
+    """Delete several expenses, or move them to one category. Only the user's own are touched; returns how many."""
+    mine = and_(Expense.user_id == user.id, Expense.id.in_(body.ids))
+    if body.delete:
+        n = db.execute(delete(Expense).where(mine)).rowcount
+    else:
+        _owned(db, Category, body.category_id, user)
+        n = db.execute(update(Expense).where(mine).values(category_id=body.category_id)).rowcount
+    db.commit()
+    return {"count": n}
+
+
 # ---- incomes: money in (salary...); no PIN, like expenses ----
 
 @router.get("/incomes", response_model=list[s.IncomeOut])
@@ -213,14 +229,28 @@ def list_incomes(month: s.Month, db: DB, user: CurrentUser):
 
 @router.get("/money", response_model=s.MoneyView)
 def money(month: s.Month, db: DB, user: CurrentUser):
+    add_due_bills(db, user.id)
     return money_view(db, user.id, month)
+
+
+def _split(body: s.IncomeIn) -> list[dict]:
+    return [{"name": p.name, "amount": str(p.amount)} for p in body.split]
 
 
 @router.post("/incomes", response_model=s.IncomeOut, status_code=201)
 def create_income(body: s.IncomeIn, db: DB, user: CurrentUser):
-    inc = Income(user_id=user.id, amount=body.amount, received_on=body.received_on, source=body.source,
-                 split=[{"name": p.name, "amount": str(p.amount)} for p in body.split])
+    inc = Income(user_id=user.id, amount=body.amount, received_on=body.received_on, source=body.source, split=_split(body))
     db.add(inc)
+    db.commit()
+    db.refresh(inc)
+    return inc
+
+
+@router.put("/incomes/{id}", response_model=s.IncomeOut)
+def update_income(id: uuid.UUID, body: s.IncomeIn, db: DB, user: CurrentUser):
+    """Fix an income: amount, date, source and split all replaced."""
+    inc = _owned(db, Income, id, user)
+    inc.amount, inc.received_on, inc.source, inc.split = body.amount, body.received_on, body.source, _split(body)
     db.commit()
     db.refresh(inc)
     return inc
@@ -229,4 +259,92 @@ def create_income(body: s.IncomeIn, db: DB, user: CurrentUser):
 @router.delete("/incomes/{id}", status_code=204)
 def delete_income(id: uuid.UUID, db: DB, user: CurrentUser):
     db.delete(_owned(db, Income, id, user))
+    db.commit()
+
+
+# ---- monthly bills: an expense added every month on the same day ----
+
+@router.get("/recurring", response_model=list[s.RecurringOut])
+def list_recurring(db: DB, user: CurrentUser):
+    add_due_bills(db, user.id)
+    return db.scalars(select(RecurringExpense).where(RecurringExpense.user_id == user.id)
+                      .order_by(RecurringExpense.day, RecurringExpense.created_at)).all()
+
+
+@router.post("/recurring", response_model=s.RecurringOut, status_code=201)
+def create_recurring(body: s.RecurringIn, db: DB, user: CurrentUser):
+    """The first one is added at once when first_on is today or earlier; then one every month."""
+    _owned(db, Category, body.category_id, user)
+    bill = RecurringExpense(user_id=user.id, category_id=body.category_id, amount=body.amount, payment_method=body.payment_method,
+                            note=body.note, day=body.first_on.day, next_on=body.first_on)
+    db.add(bill)
+    db.commit()
+    add_due_bills(db, user.id)
+    db.refresh(bill)
+    return bill
+
+
+@router.patch("/recurring/{id}", response_model=s.RecurringOut)
+def update_recurring(id: uuid.UUID, body: s.RecurringPatch, db: DB, user: CurrentUser):
+    """Changes the bills still to come; ones already added stay as they were (edit those in Transactions)."""
+    bill = _owned(db, RecurringExpense, id, user)
+    changes = body.model_dump(exclude_unset=True, exclude_none=True)
+    if "category_id" in changes:
+        _owned(db, Category, changes["category_id"], user)
+    for k, v in changes.items():
+        setattr(bill, k, v)
+    db.commit()
+    db.refresh(bill)
+    return bill
+
+
+@router.delete("/recurring/{id}", status_code=204)
+def delete_recurring(id: uuid.UUID, db: DB, user: CurrentUser):
+    """Stops the bill; expenses it already added stay."""
+    db.delete(_owned(db, RecurringExpense, id, user))
+    db.commit()
+
+
+# ---- moving money between pots ----
+
+@router.post("/transfers", response_model=s.TransferOut, status_code=201)
+def create_transfer(body: s.TransferIn, db: DB, user: CurrentUser):
+    pots = {p.name.lower(): p for p in month_pots(db, user.id, body.month)}
+    src = pots.get(body.from_pot.lower())
+    if not src or src.planned <= 0:
+        raise HTTPException(422, f"There's no money in {body.from_pot} this month")
+    left = src.planned - src.spent
+    if body.amount > left:
+        raise HTTPException(422, f"{src.name} has only {max(left, Decimal('0')):,.2f} left")
+    start, end = month_range(body.month)
+    moved_on = min(max(date.today(), start), end - timedelta(days=1))  # today, or the month's last day for a past month
+    to_name = pots[body.to_pot.lower()].name if body.to_pot.lower() in pots else body.to_pot
+    t = PotTransfer(user_id=user.id, moved_on=moved_on, from_pot=src.name, to_pot=to_name, amount=body.amount)
+    db.add(t)
+    db.commit()
+    db.refresh(t)
+    return t
+
+
+@router.delete("/transfers/{id}", status_code=204)
+def delete_transfer(id: uuid.UUID, db: DB, user: CurrentUser):
+    db.delete(_owned(db, PotTransfer, id, user))
+    db.commit()
+
+
+# ---- savings goals: one per pot ----
+
+@router.put("/goals", status_code=204)
+def set_goal(body: s.GoalIn, db: DB, user: CurrentUser):
+    goal = db.scalar(select(PotGoal).where(PotGoal.user_id == user.id, func.lower(PotGoal.pot) == body.pot.lower()))
+    if goal:
+        goal.target, goal.by_month = body.target, body.by_month
+    else:
+        db.add(PotGoal(user_id=user.id, pot=body.pot, target=body.target, by_month=body.by_month))
+    _commit(db, "This pot already has a goal")
+
+
+@router.delete("/goals/{id}", status_code=204)
+def delete_goal(id: uuid.UUID, db: DB, user: CurrentUser):
+    db.delete(_owned(db, PotGoal, id, user))
     db.commit()

@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 # Decimal serializes to a JSON string, so money never passes through floats.
 Money = Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)]
@@ -83,21 +83,25 @@ class ExpensePage(BaseModel):
 
 
 SPENDING = "Spending"  # the pot everyday expenses come out of
-POTS = ("Savings", "Stocks", "Clothing", "Grooming", "Food")  # what an income can be split into; the rest is Spending
+# The pots offered by default; users can add their own (Rent, Travel...). A pot named like a category is what that
+# category's expenses come out of; everything else comes out of Spending.
+POTS = ("Savings", "Stocks", "Clothing", "Grooming", "Food")
+
+
+def pot_name(v: str) -> str:
+    """Trimmed; a default pot's own spelling whatever the case typed ('savings' -> 'Savings')."""
+    v = " ".join(v.split())
+    if not v:
+        raise ValueError("A pot needs a name")
+    return next((p for p in (SPENDING, *POTS) if p.lower() == v.lower()), v)
+
+
+PotName = Annotated[str, Field(min_length=1, max_length=50), AfterValidator(pot_name)]
 
 
 class PotIn(BaseModel):
-    name: str = Field(min_length=1, max_length=50)
+    name: PotName
     amount: Money
-
-    @field_validator("name")
-    @classmethod
-    def _known(cls, v: str) -> str:
-        """Any case in, the canonical name out: 'savings' -> 'Savings'."""
-        name = next((p for p in (SPENDING, *POTS) if p.lower() == v.strip().lower()), None)
-        if not name:
-            raise ValueError(f"Split into {', '.join(POTS)}; the rest goes to {SPENDING}")
-        return name
 
 
 class IncomeIn(BaseModel):
@@ -134,8 +138,77 @@ class IncomeOut(BaseModel):
 
 class Pot(BaseModel):
     name: str
-    planned: Decimal  # put in this month
+    planned: Decimal  # put in this month (moves between pots included)
     spent: Decimal  # taken out this month
+
+
+# ---- monthly bills ----
+
+class RecurringIn(BaseModel):
+    amount: Money
+    category_id: uuid.UUID
+    payment_method: PaymentMethod = "upi"
+    note: str = Field(default="", max_length=500)
+    first_on: date  # the first one; then the same day every month
+
+
+class RecurringPatch(BaseModel):
+    amount: Money | None = None
+    category_id: uuid.UUID | None = None
+    payment_method: PaymentMethod | None = None
+    note: str | None = Field(default=None, max_length=500)
+
+
+class RecurringOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    amount: Decimal
+    category_id: uuid.UUID
+    payment_method: str
+    note: str
+    day: int
+    next_on: date
+
+
+# ---- moving money between pots ----
+
+class TransferIn(BaseModel):
+    month: Month
+    from_pot: PotName
+    to_pot: PotName
+    amount: Money
+
+    @model_validator(mode="after")
+    def _differ(self):
+        if self.from_pot.lower() == self.to_pot.lower():
+            raise ValueError("Pick two different pots")
+        return self
+
+
+class TransferOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    moved_on: date
+    from_pot: str
+    to_pot: str
+    amount: Decimal
+
+
+# ---- savings goals ----
+
+class GoalIn(BaseModel):
+    pot: PotName
+    target: Money
+    by_month: Month | None = None
+
+
+class GoalOut(BaseModel):
+    id: uuid.UUID
+    pot: str
+    target: Decimal
+    by_month: str | None
+    saved: Decimal  # everything put in this pot so far, minus what came out of it
+    per_month: Decimal | None  # to put in each month from now to reach it by by_month; None without a date or once reached
 
 
 class MoneyView(BaseModel):
@@ -145,6 +218,25 @@ class MoneyView(BaseModel):
     spent: Decimal
     carried: Decimal  # left over from earlier months (since the first income)
     pots: list[Pot]  # Spending first
+    bills_due: Decimal  # monthly bills still to come this month (already counted ones are in spent)
+    transfers: list[TransferOut]  # money moved between pots this month
+    owed_to_you: Decimal  # open IOUs, not counted in the figures above
+    you_owe: Decimal
+    goals: list[GoalOut]
+    pot_names: list[str]  # pots to offer when adding money: the defaults, then every other one used before
+
+
+class BulkIn(BaseModel):
+    """Several expenses at once: delete them, or move them to a category."""
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
+    delete: bool = False
+    category_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _one_action(self):
+        if self.delete == (self.category_id is not None):
+            raise ValueError("Either delete them or pick a category")
+        return self
 
 
 class Summary(BaseModel):

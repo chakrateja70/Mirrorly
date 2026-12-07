@@ -63,7 +63,7 @@ export default function HomePage() {
         <ExpensesCard summary={summary} money={money} today={today} />
         <IousCard money={money} today={today} />
       </div>
-      <HealthSummary today={today} now={now} />
+      {me?.health && <HealthSummary today={today} now={now} />}
       <AssistantButton />
     </div>
   )
@@ -240,7 +240,7 @@ function HealthSummary({ today, now }: { today: string; now: Date }) {
         <Stat Icon={MoonStar} label="Sleep" value={day?.sleep_minutes != null ? hm(day.sleep_minutes) : '–'} sub={`need ${hm(t.sleep_need)}`} warn={day?.sleep_minutes != null && day.sleep_minutes < t.sleep_need - 60} />
         <Stat Icon={Smartphone} label="Screen time" value={day?.screen_minutes != null ? hm(day.screen_minutes) : '–'} sub={`target ≤ ${hm(t.screen_target)}`} warn={day?.screen_minutes != null && day.screen_minutes > t.screen_target} />
         <Stat Icon={GlassWater} label="Water" value={liters(day?.water_ml ?? 0)} sub={`of ${liters(p.water_goal_ml)}`} />
-        <Stat Icon={UtensilsCrossed} label="Meals" value={String(meals.length)} sub={meals.length ? `≈ ${meals.reduce((s, m) => s + m.kcal, 0)} kcal` : 'none logged yet'} />
+        <Stat Icon={UtensilsCrossed} label="Meals" value={String(meals.length)} sub={meals.length ? 'logged today' : 'none logged yet'} />
       </div>
       {next ? (
         <Link to="/health" className="group flex items-center gap-3 rounded-xl bg-muted/60 px-3 py-2.5 transition-colors hover:bg-accent">
