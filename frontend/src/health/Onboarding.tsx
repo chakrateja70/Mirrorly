@@ -11,7 +11,7 @@ import { DISCLAIMER, missing, suggestedWater, toForm, toProfile, type ProfileFor
 import { refreshHealth } from './queries'
 
 const STEPS: { section: Section; title: string; sub: string; Icon: typeof User; optional?: boolean }[] = [
-  { section: 'about', title: 'About you', sub: 'Your body sets your sleep, calorie, protein and water needs.', Icon: User },
+  { section: 'about', title: 'About you', sub: 'Your body sets your sleep and water needs.', Icon: User },
   { section: 'routine', title: 'Your day', sub: 'The plan fits around when you wake, work and sleep.', Icon: Clock },
   { section: 'food', title: 'Your food', sub: 'What you really eat, so suggestions stay realistic.', Icon: Salad },
   { section: 'lifestyle', title: 'Your habits', sub: 'Optional, but it sharpens every suggestion.', Icon: HeartPulse, optional: true },

@@ -15,7 +15,7 @@ const SECTIONS = [
   { to: '/', label: 'Home', Icon: House, end: true },
   { to: '/expenses', label: 'Expenses', Icon: Wallet, end: false },
   { to: '/ious', label: 'IOUs', Icon: HandCoins, end: false },
-  { to: '/health', label: 'Food & Health', Icon: Salad, end: false },
+  { to: '/health', label: 'Food & Health', Icon: Salad, end: false }, // only when switched on (me.health)
   // future trackers (wardrobe, ...) get an entry here
 ]
 
@@ -64,7 +64,7 @@ export default function Shell() {
           </Button>
         </div>
         <nav className="grid gap-1" aria-label="Sections">
-          {SECTIONS.map(({ to, label, Icon, end }) => (
+          {SECTIONS.filter((s) => s.to !== '/health' || me.data?.health).map(({ to, label, Icon, end }) => (
             <NavLink
               key={to} to={to} end={end} onClick={() => setNavOpen(false)}
               className={({ isActive }) => cn(

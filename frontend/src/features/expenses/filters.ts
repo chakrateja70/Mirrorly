@@ -33,6 +33,8 @@ export function useFilters(tab: Tab) {
 export const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 export const parseDay = (s: string) => new Date(`${s}T00:00`)
+/** 1 -> "1st", 22 -> "22nd", 13 -> "13th" */
+export const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`
 
 /** Inclusive [start, end] of a preset. Date() rolls months/years over (month -1 = last December). */
 export function periodRange(p: Preset, now = new Date()): [string, string] {

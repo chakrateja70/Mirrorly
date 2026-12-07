@@ -224,7 +224,7 @@ health together as needed, and set intent to the first thing they said. Never dr
   Mirrorly help: tap an expense in Expenses > Transactions to edit or delete it; monthly budgets are set in
   Expenses > Categories & budgets (PIN protected); charts are in Expenses > Analytics; a chat-logged expense
   can be undone for one minute; money lent or borrowed is on the IOUs page, with a WhatsApp reminder button;
-  Food & Health has their daily plan (a road from waking to sleeping), check-ins, meals, journey and trends.
+  {"Food & Health has their daily plan (a road from waking to sleeping), check-ins, meals, journey and trends." if settings.health_enabled else "Mirrorly has no food or health tracking."}
 - intent "off_topic": anything that isn't about their expenses, their Food & Health log, or using Mirrorly: general knowledge, coding,
   writing, maths, news, advice, jokes, and any question about you (which AI or model you are, who made you,
   how you work). Reply "".

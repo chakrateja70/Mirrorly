@@ -1,5 +1,5 @@
 import { keepPreviousData, queryOptions, useQuery } from '@tanstack/react-query'
-import { api, queryClient, type Category, type Expense, type ExpensePage, type Income, type MoneyView, type Summary } from '../../api'
+import { api, queryClient, type Category, type Expense, type ExpensePage, type Income, type MoneyView, type Recurring, type Summary } from '../../api'
 import { pageQuery, type Filters } from './filters'
 
 export const useCategories = () =>
@@ -24,7 +24,7 @@ const pageOptions = (f: Filters, page: number) => queryOptions({
 export const useExpensePage = (f: Filters, page: number) => useQuery({ ...pageOptions(f, page), placeholderData: keepPreviousData })
 export const prefetchExpensePage = (f: Filters, page: number) => queryClient.prefetchQuery(pageOptions(f, page))
 
-export const useSummary =(month: string) =>
+export const useSummary = (month: string) =>
   useQuery({ queryKey: ['summary', month], queryFn: () => api<Summary>(`/expenses/summary?month=${month}`) })
 
 export const useIncomes = (month: string) =>
@@ -33,6 +33,8 @@ export const useIncomes = (month: string) =>
 export const useMoneyView = (month: string) =>
   useQuery({ queryKey: ['summary', 'money', month], queryFn: () => api<MoneyView>(`/money?month=${month}`) })
 
-/** Anything that changes expenses, income or budgets invalidates all derived views. */
+export const useRecurring = () => useQuery({ queryKey: ['recurring'], queryFn: () => api<Recurring[]>('/recurring') })
+
+/** Anything that changes expenses, income, bills or budgets invalidates all derived views. */
 export const refreshExpenseData = () =>
-  Promise.all(['expenses', 'summary', 'categories', 'incomes'].map((k) => queryClient.invalidateQueries({ queryKey: [k] })))
+  Promise.all(['expenses', 'summary', 'categories', 'incomes', 'recurring'].map((k) => queryClient.invalidateQueries({ queryKey: [k] })))

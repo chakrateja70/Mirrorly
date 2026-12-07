@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     groq_model: str = "openai/gpt-oss-20b"  # must support structured outputs (json_schema)
     groq_plan_model: str = "openai/gpt-oss-120b"  # Food & Health plans: the bigger model writes better ones
     groq_whisper_model: str = "whisper-large-v3-turbo"  # voice messages -> text (multilingual: Hindi, Hinglish, ...)
+    # Food & Health (meals, sleep, screen time, day plans). Off: hidden in the app, and the assistant doesn't log or
+    # answer it. Data already logged is kept; set HEALTH_ENABLED=true to bring it all back.
+    health_enabled: bool = False
 
     @property
     def groq_api_keys(self) -> list[str]:

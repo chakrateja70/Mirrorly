@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query'
-import { CalendarDays, Trash2 } from 'lucide-react'
+import { CalendarDays, Repeat, Trash2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar-lazy'
@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { cn } from '@/lib/utils'
 import { api, PAYMENT_METHODS, today, type Category, type Expense, type PaymentMethod } from '../../api'
 import CategoryAvatar from './CategoryAvatar'
-import { iso, parseDay } from './filters'
+import { iso, ordinal, parseDay } from './filters'
 import { refreshExpenseData } from './queries'
 
 type Props = { expense: Expense | null; categories: Category[]; onClose: () => void }
@@ -21,12 +21,15 @@ export default function ExpenseForm({ expense, categories, onClose }: Props) {
   const [day, setDay] = useState(expense?.spent_on ?? today())
   const [method, setMethod] = useState<PaymentMethod>(expense?.payment_method ?? 'upi')
   const [dayOpen, setDayOpen] = useState(false)
+  const [repeat, setRepeat] = useState(false) // adding only: a monthly bill instead of a one-off
 
   const save = useMutation({
-    mutationFn: (body: Record<string, FormDataEntryValue>) =>
+    mutationFn: ({ spent_on, ...rest }: Record<string, FormDataEntryValue>) =>
       expense
-        ? api(`/expenses/${expense.id}`, { method: 'PATCH', body })
-        : api('/expenses', { method: 'POST', body }),
+        ? api(`/expenses/${expense.id}`, { method: 'PATCH', body: { spent_on, ...rest } })
+        : repeat
+          ? api('/recurring', { method: 'POST', body: { ...rest, first_on: spent_on } }) // adds this one now (or on that date), then monthly
+          : api('/expenses', { method: 'POST', body: { spent_on, ...rest } }),
     onSuccess: async () => { await refreshExpenseData(); onClose() },
   })
   const remove = useMutation({
@@ -103,6 +106,17 @@ export default function ExpenseForm({ expense, categories, onClose }: Props) {
             <Label htmlFor="note">Note</Label>
             <Input id="note" name="note" maxLength={500} defaultValue={expense?.note} placeholder="Optional" />
           </div>
+          {!expense && (
+            <label className={cn('flex cursor-pointer items-start gap-3 rounded-xl p-3 transition-colors', repeat ? 'bg-accent/60' : 'bg-muted/60')}>
+              <input type="checkbox" className="mt-0.5 size-4 accent-[var(--primary)]" checked={repeat} onChange={(e) => setRepeat(e.target.checked)} />
+              <span className="grid gap-0.5">
+                <span className="flex items-center gap-1.5 text-sm font-medium"><Repeat className="size-3.5" aria-hidden /> Repeat every month</span>
+                <small className="text-xs text-muted-foreground">
+                  {repeat ? `Added again on the ${ordinal(parseDay(day).getDate())} of every month. Stop it under Money › Monthly bills.` : 'For rent, EMIs, subscriptions, bills.'}
+                </small>
+              </span>
+            </label>
+          )}
           {error && <p className="text-sm text-destructive" role="alert">{error.message}</p>}
           <DialogFooter className="flex-row gap-2">
             {expense && (

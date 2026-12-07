@@ -31,6 +31,10 @@ REFUSALS = {
     "off_topic": "I'm Mirrorly's assistant, so I can only help with your expenses and your Food & Health log: tell me "
                  "what you spent (\"Coffee 80\"), what you ate or how you slept (\"2 idli and sambar for breakfast\"), "
                  "or ask about your spending (\"How much on food this month?\").",
+    # Food & Health switched off (settings.health_enabled)
+    "no_health": "I'm Mirrorly's assistant, so I can help with your expenses and money lent or borrowed: tell me what you "
+                 "spent (\"Coffee 80\"), who you lent to (\"Gave Rahul 500\"), or ask about your spending "
+                 "(\"How much on food this month?\").",
     "unsafe": "I can't do that. I can only add expenses and answer questions about them; I never delete or change "
               "your data in bulk. To remove an expense, tap it in Expenses > Transactions.",
 }
@@ -302,6 +306,8 @@ def chat(body: ChatIn, db: DB, user: CurrentUser):
         history = [_for_model(m, alive) for m in past] + [{"role": "user", "content": body.message}]
         result = llm.ask_llm(history, [c.name for c in cats.values()], user.currency, body.today)
         refused = result.intent if result.intent in REFUSALS else None
+        if not settings.health_enabled:
+            refused = _without_health(result) or refused
 
     data, created, override = None, [], None
     if refused:
@@ -332,6 +338,17 @@ def chat(body: ChatIn, db: DB, user: CurrentUser):
 
 
 RECORDS = {"log", "iou", "repay", "health"}  # intents that write; one message can carry all of their parts
+
+
+def _without_health(result: llm.Extraction) -> str | None:
+    """Food & Health switched off: drop its parts. A message that was only about food or sleep gets the refusal
+    (\"no_health\"); "biryani for lunch, 250" still logs the expense. Off-topic replies name only what's left."""
+    result.health, result.health_ask = None, None
+    if result.intent == "off_topic":
+        return "no_health"
+    if result.intent == "health_ask" or (result.intent == "health" and not (result.expenses or result.ious or result.repayments)):
+        return "no_health"
+    return None
 
 
 def _has_health(h: llm.HealthLog | None) -> bool:
@@ -393,5 +410,6 @@ def _record(db, user: User, result: llm.Extraction, cats: dict, today: date, cre
         data |= health or {}
         notes += [note] if note else []
     if not data and not notes:  # a write intent with nothing usable in it
-        notes.append("Tell me what you spent, what you ate or how you slept, and I'll log it.")
+        notes.append("Tell me what you spent, what you ate or how you slept, and I'll log it." if settings.health_enabled
+                     else "Tell me what you spent, and I'll log it.")
     return data or None, notes

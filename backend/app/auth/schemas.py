@@ -2,6 +2,8 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
+from app.config import settings
+
 
 class RegisterIn(BaseModel):
     email: EmailStr
@@ -22,3 +24,4 @@ class UserOut(BaseModel):
     email: str
     name: str
     currency: str
+    health: bool = Field(default_factory=lambda: settings.health_enabled)  # Food & Health shown in the app

@@ -82,7 +82,7 @@ export function toProfile(f: ProfileForm): HealthProfile {
 
 /** The required choices still missing in a section (text, number and time inputs use native validation). */
 export function missing(f: ProfileForm, s: Section): string | null {
-  if (s === 'about') return !f.sex ? 'Pick your sex: it changes calorie and protein needs.' : !f.activity ? 'Pick how active a normal day is.' : null
+  if (s === 'about') return !f.sex ? 'Pick your sex.' : !f.activity ? 'Pick how active a normal day is.' : null
   if (s === 'food') return !f.diet ? 'Pick your diet.' : null
   if (s === 'goals') return !f.goal ? 'Pick your main goal.' : null
   return null

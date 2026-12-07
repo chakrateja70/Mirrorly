@@ -33,7 +33,8 @@ export function forgetUser() {
 }
 
 // ---- types (mirror backend schemas; money is a decimal string) ----
-export type User = { id: string; email: string; name: string; currency: string }
+/** health: Food & Health is switched on (backend HEALTH_ENABLED); off = hidden everywhere. */
+export type User = { id: string; email: string; name: string; currency: string; health: boolean }
 export type Category = { id: string; name: string; color: string; monthly_budget: string | null }
 export type PaymentMethod = 'cash' | 'card' | 'upi' | 'bank' | 'other'
 export const PAYMENT_METHODS: PaymentMethod[] = ['upi', 'card', 'cash', 'bank', 'other']
@@ -206,10 +207,20 @@ export type ChatMessage = {
 export type ExpensePage = { items: Expense[]; count: number; total: string; days: { date: string; spent: string }[] }
 export type SplitPart = { name: string; amount: string }
 export type Income = { id: string; amount: string; received_on: string; source: string; split: SplitPart[] }
+/** A monthly bill: an expense is added for it on `day` every month. */
+export type Recurring = { id: string; amount: string; category_id: string; payment_method: PaymentMethod; note: string; day: number; next_on: string }
+export type Transfer = { id: string; moved_on: string; from_pot: string; to_pot: string; amount: string }
+/** saved = everything put in the pot so far minus what came out; per_month = to put in monthly to reach it by by_month. */
+export type Goal = { id: string; pot: string; target: string; by_month: string | null; saved: string; per_month: string | null }
 /** GET /money: have = carried + income - spent; pots[0] is Spending, which everyday expenses come out of. */
 export type MoneyView = {
   month: string; income: string; spent: string; carried: string
   pots: { name: string; planned: string; spent: string }[]
+  bills_due: string // monthly bills still to come this month
+  transfers: Transfer[] // money moved between pots this month
+  owed_to_you: string; you_owe: string // open IOUs, outside the figures above
+  goals: Goal[]
+  pot_names: string[] // pots to offer when adding money: the defaults, then the user's own
 }
 export type Summary = {
   month: string
