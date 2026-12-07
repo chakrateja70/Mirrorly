@@ -27,6 +27,7 @@ import json  # noqa: E402
 import httpx  # noqa: E402
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 import app.assistant.llm as llm  # noqa: E402
@@ -546,6 +547,39 @@ def test_assistant_retries_model_misfires(monkeypatch):
     assert len(temperatures) == 3
     assert len(c.get("/api/assistant/messages").json()) == 2
     assert len(c.get("/api/expenses", params=NOV).json()) == 1
+
+
+def test_groq_keys_fall_back_in_order(monkeypatch):
+    monkeypatch.setattr(settings, "groq_api_key", "k1")
+    monkeypatch.setattr(settings, "groq_api_key_2", "k2")
+    monkeypatch.setattr(settings, "groq_api_key_3", "k3")
+    monkeypatch.setattr(llm, "_cooling_until", {})
+    limited, tried = set(), []
+
+    def post(url, **kw):
+        key = kw["headers"]["Authorization"].removeprefix("Bearer ")
+        tried.append(key)
+        if key in limited:
+            return httpx.Response(429, json={"error": {"message": "Rate limit reached"}})
+        return httpx.Response(200, json={"text": "hello"})
+    monkeypatch.setattr(llm.httpx, "post", post)
+
+    def call():
+        tried.clear()
+        return llm.transcribe(b"x", "v.webm", "audio/webm", "")
+
+    assert call() == "hello" and tried == ["k1"]
+    limited.update({"k1"})
+    assert call() == "hello" and tried == ["k1", "k2"]  # k1 limited: k2 answers
+    assert call() == "hello" and tried == ["k2"]  # k1 cooling down: skipped until its time passes
+    limited.update({"k2"})
+    assert call() == "hello" and tried == ["k2", "k3"]
+    limited.update({"k3"})
+    with pytest.raises(HTTPException) as e:  # every key limited, no Retry-After: busy
+        call()
+    assert e.value.status_code == 503 and sorted(tried) == ["k1", "k2", "k3"]
+    limited.clear()
+    assert call() == "hello" and len(tried) == 1  # cooling keys are still tried rather than refusing
 
 
 def test_category_pin(monkeypatch):

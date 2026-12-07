@@ -31,6 +31,8 @@ The database stays on Neon, and it is already migrated.
    | `DATABASE_URL` | your Neon **pooled** connection string (same as in `backend/.env`) |
    | `JWT_SECRET` | the new secret from step 0 |
    | `GROQ_API_KEY` | your Groq key |
+   | `GROQ_API_KEY_2` | *(optional)* a key from a second Groq account: used when the first is rate limited |
+   | `GROQ_API_KEY_3` | *(optional)* a key from a third Groq account: used when the first two are rate limited |
    | `BUDGET_PIN` | your new PIN |
    | `GROQ_MODEL` | *(optional)* defaults to `openai/gpt-oss-20b` |
 
@@ -71,7 +73,7 @@ Then commit and push. The placeholder `.invalid` address can never resolve, so n
 | API shows *500 Internal Server Error* | `mirrorly-api` → **Logs**. Usually `DATABASE_URL` or `JWT_SECRET` is missing; add it, then **Redeploy**. |
 | `https://<web-domain>/api/health` fails | The domain in `frontend/vercel.json` is wrong or still the placeholder. |
 | Logs in, then bounces back to login | The same as above, or the rewrite is missing `https://`. |
-| Chat says "busy (Groq rate limit)" | Groq's free tier allows ~5 messages a minute; wait a few seconds. |
+| Chat says "busy (Groq rate limit)" | Every Groq key is rate limited (the free tier allows ~5 messages a minute per account). Add `GROQ_API_KEY_2` / `GROQ_API_KEY_3` from other Groq accounts, or wait a few seconds. |
 | A page 404s after refresh | `frontend/vercel.json` must keep the last rewrite (`/(.*)` → `/index.html`). |
 
 ## Good to know

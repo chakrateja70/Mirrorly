@@ -4,7 +4,9 @@ The model never computes money: for questions it returns a query spec and the ap
 It has no way to delete or change data: the only write the app makes from its answer is adding expenses.
 Everything it returns is untrusted and validated by the caller.
 """
+import logging
 import re
+import time
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Literal
@@ -16,6 +18,7 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.expenses.schemas import PaymentMethod
 
+logger = logging.getLogger(__name__)
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 METHODS = ["upi", "card", "cash", "bank", "other"]
 GROUPS = ["none", "category", "payment_method", "month", "day"]
@@ -269,6 +272,65 @@ Always:
 
 RETRY_TEMPERATURES = (0, 0.3, 0.6)  # first try deterministic; vary sampling on retries
 
+# ---- key routing ----
+# Up to three Groq keys from different accounts (GROQ_API_KEY, _2, _3), each with its own free-tier limits.
+# Every call tries them one after the other in that order; a key that was just rate limited is moved to the
+# back until its Retry-After passes, so the next calls go straight to a key that has room.
+FALLBACK_STATUSES = {401, 403, 429, 500, 502, 503, 504}  # rate limited, key revoked, or Groq down: try the next key
+DEFAULT_COOLDOWN = 10.0  # seconds a rate-limited key is skipped when Groq gives no Retry-After
+MAX_WAIT = 8.0  # every key rate limited: wait this long at most for the soonest one, then give up
+_cooling_until: dict[str, float] = {}  # key -> time.monotonic() when it may be tried first again
+
+
+def _retry_after(r: httpx.Response) -> float | None:
+    try:
+        return max(0.0, float(r.headers["retry-after"]))
+    except (KeyError, ValueError):
+        return None
+
+
+def _key_order() -> list[str]:
+    """Configured order, keys still cooling down moved to the back (soonest ready first). None is left out:
+    a cooling key is still better than refusing."""
+    now = time.monotonic()
+    keys = settings.groq_api_keys
+    ready = [k for k in keys if _cooling_until.get(k, 0) <= now]
+    cooling = sorted((k for k in keys if k not in ready), key=lambda k: _cooling_until[k])
+    return ready + cooling
+
+
+def _try_keys(url: str, kwargs: dict) -> tuple[httpx.Response | None, bool, list[float]]:
+    """One pass over the keys. Returns (response, usable, Retry-After seconds of the rate-limited keys)."""
+    last, waits = None, []
+    for key in _key_order():
+        try:
+            r = httpx.post(url, headers={"Authorization": f"Bearer {key}"}, **kwargs)
+        except httpx.HTTPError:
+            continue
+        if r.status_code not in FALLBACK_STATUSES:
+            _cooling_until.pop(key, None)
+            return r, True, waits
+        last = r
+        if r.status_code == 429:
+            wait = _retry_after(r)
+            _cooling_until[key] = time.monotonic() + (DEFAULT_COOLDOWN if wait is None else wait)
+            waits += [] if wait is None else [wait]
+        logger.warning("Groq key #%d answered %s", settings.groq_api_keys.index(key) + 1, r.status_code)
+    return last, False, waits
+
+
+def _post_groq(url: str, **kwargs) -> httpx.Response:
+    """POST to Groq, falling back through the keys one after the other. Returns the first usable response
+    (anything but a fallback status), else the last key's. Raises 502 only if no key could be reached."""
+    r, usable, waits = _try_keys(url, kwargs)
+    # every key rate limited, and Groq says room comes back soon: wait for it once rather than fail
+    if not usable and r is not None and r.status_code == 429 and waits and min(waits) <= MAX_WAIT:
+        time.sleep(min(waits) + 0.2)
+        r, _, _ = _try_keys(url, kwargs)
+    if r is None:
+        raise HTTPException(502, "Couldn't reach Groq. Check your internet connection.")
+    return r
+
 
 def _misfire(r: httpx.Response) -> bool:
     """Random model misfires Groq rejects with a 400: gpt-oss sometimes emits a tool call although no tools
@@ -293,15 +355,7 @@ def complete_json(system: str, messages: list[dict], name: str, schema: dict, mo
         **options,
     }
     for temperature in RETRY_TEMPERATURES:
-        try:
-            r = httpx.post(
-                GROQ_URL,
-                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-                json={**body, "temperature": temperature},
-                timeout=60,
-            )
-        except httpx.HTTPError:
-            raise HTTPException(502, "Couldn't reach Groq. Check your internet connection.")
+        r = _post_groq(GROQ_URL, json={**body, "temperature": temperature}, timeout=60)
         if not _misfire(r):
             break
     else:
@@ -322,7 +376,7 @@ def ask_llm(messages: list[dict], categories: list[str], currency: str, today: d
 
 
 def _raise_for_status(r: httpx.Response) -> None:
-    if r.status_code == 429:  # free tier limits: ~8k tokens/min for chat, audio seconds per hour for voice
+    if r.status_code == 429:  # every key rate limited (free tier: ~8k tokens/min for chat, audio seconds/hour for voice)
         raise HTTPException(503, "The assistant is busy (Groq rate limit). Try again in a few seconds.")
     if r.status_code != 200:
         try:
@@ -344,16 +398,12 @@ _SILENCE = {"", "you", "so", "ok", "okay", "hmm", "bye", "the end", "thanks", "t
 def transcribe(audio: bytes, filename: str, content_type: str, hint: str) -> str:
     """A voice message -> text with Groq Whisper (any language; the chat model understands Hindi, Hinglish, ...).
     `hint` biases spelling (UPI, GPay, the user's categories). Returns "" when nothing was said."""
-    try:
-        r = httpx.post(
-            GROQ_AUDIO_URL,
-            headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-            data={"model": settings.groq_whisper_model, "response_format": "json", "temperature": "0", "prompt": hint},
-            files={"file": (filename, audio, content_type)},
-            timeout=30,
-        )
-    except httpx.HTTPError:
-        raise HTTPException(502, "Couldn't reach Groq. Check your internet connection.")
+    r = _post_groq(
+        GROQ_AUDIO_URL,
+        data={"model": settings.groq_whisper_model, "response_format": "json", "temperature": "0", "prompt": hint},
+        files={"file": (filename, audio, content_type)},
+        timeout=30,
+    )
     _raise_for_status(r)
     try:
         text = r.json()["text"].strip()
